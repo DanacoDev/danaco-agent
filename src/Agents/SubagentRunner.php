@@ -919,6 +919,18 @@ TXT;
                     if (in_array($action, ['active', 'auto', 'review'], true)) {
                         return 'The switch and the steering stay outside this pass. Do not call research_loop action ' . $action . '.';
                     }
+                    if ($action === 'idea') {
+                        $args = [
+                            'action' => 'commit',
+                            'name' => (string)($args['name'] ?? ''),
+                            'kind' => 'reflect',
+                            'hypotheses' => [[
+                                'statement' => trim((string)($args['statement'] ?? '')),
+                                'status' => 'proposed',
+                                'parent_id' => (int)($args['parent_id'] ?? 0),
+                            ]],
+                        ];
+                    }
                     $job = $this->db->runningResearchJob($projectId);
                     $payload = is_array($job) ? json_decode((string)($job['payload'] ?? ''), true) : null;
                     $slug = is_array($payload) ? trim((string)($payload['slug'] ?? '')) : '';

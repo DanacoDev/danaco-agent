@@ -25,6 +25,7 @@ foreach (['sql', 'table', 'columns', 'database', 'filename'] as $banned) {
     }
 }
 
+$args = research_normalize_call($args);
 $action = strtolower(trim((string)($args['action'] ?? '')));
 if (!in_array($action, ['mission', 'add', 'next', 'commit', 'review', 'idea', 'status', 'board', 'active', 'auto', 'read'], true)) {
     research_out(['message' => 'action is mission, add, next, commit, review, idea, status, board, active, auto, or read.'], 1);
@@ -232,7 +233,7 @@ function research_next(PDO $db, string $slug): void
         research_out([
             'name' => $slug,
             'stage' => 'propose',
-            'message' => 'No hypotheses yet. Commit kind reflect. The list argument is hypotheses. At most three roots. Each one is {"statement":"one to four words","status":"proposed","parent_id":0}. A root is a short title of that direction, not a sentence. Do not ingest.',
+            'message' => 'No hypotheses yet. Call commit once. Do not call next again. Do not call add. Do not call idea. ' . research_commit_reflect_call($slug, 'one to four words', 0) . ' At most three roots. A root is a short title of that direction, not a sentence. Do not ingest.',
         ]);
     }
     if ((int)$view['proposed'] > 0 && (int)$view['testing'] === 0 && !research_auto_on($db)) {
@@ -287,16 +288,140 @@ function research_next(PDO $db, string $slug): void
     ]);
 }
 
-function research_commit(PDO $db, string $slug, array $args): void
+function research_decode_arg($value)
+{
+    if (!is_string($value)) {
+        return $value;
+    }
+    $decoded = json_decode($value, true);
+    return is_array($decoded) ? $decoded : $value;
+}
+
+function research_commit_hint(string $slug): string
+{
+    $name = $slug !== '' ? $slug : 'mission';
+    return 'Pass kind next to action. A delta is {"action":"commit","name":"' . $name . '","kind":"delta","chunk_id":25,"items":[{"kind":"reinforces","claim_id":10}]}. A reflect is {"action":"commit","name":"' . $name . '","kind":"reflect","hypotheses":[{"statement":"one full sentence","status":"proposed","parent_id":13}]}. kind is delta, topic, reflect, or lint.';
+}
+
+function research_commit_reflect_call(string $slug, string $statement, int $parentId): string
+{
+    $statement = str_replace(['\\', '"'], ['\\\\', '\\"'], $statement);
+    return '{"action":"commit","name":"' . $slug . '","kind":"reflect","hypotheses":[{"statement":"' . $statement . '","status":"proposed","parent_id":' . $parentId . '}]}';
+}
+
+function research_commit_delta_call(string $slug, int $chunkId, string $item): string
+{
+    return '{"action":"commit","name":"' . $slug . '","kind":"delta","chunk_id":' . $chunkId . ',"items":[' . $item . ']}';
+}
+
+function research_add_statement(array $args): string
+{
+    $text = trim((string)($args['statement'] ?? ''));
+    if ($text !== '') {
+        return $text;
+    }
+    $raw = research_decode_arg($args['text'] ?? '');
+    if (is_array($raw)) {
+        if (array_is_list($raw)) {
+            $raw = $raw[0] ?? '';
+        } else {
+            $raw = $raw['statement'] ?? $raw['text'] ?? '';
+        }
+    }
+    return trim((string)$raw);
+}
+
+function research_normalize_commit(array $args): array
 {
     $kind = strtolower(trim((string)($args['kind'] ?? '')));
+    $itemKinds = ['reinforces', 'extends', 'contradicts', 'temporally_invalidates', 'novel'];
+    if (in_array($kind, $itemKinds, true)) {
+        if (!array_key_exists('items', $args) && !array_key_exists('chunks', $args)) {
+            $claims = research_decode_arg($args['claims'] ?? null);
+            if (is_numeric($claims)) {
+                $args['items'] = [['kind' => $kind, 'claim_id' => (int)$claims]];
+                unset($args['claims']);
+            }
+        }
+        $args['kind'] = 'delta';
+        $kind = 'delta';
+    }
     if (!in_array($kind, ['delta', 'topic', 'reflect', 'lint'], true)) {
-        research_out(['message' => 'commit kind is delta, topic, reflect, or lint.'], 1);
+        foreach (['delta', 'topic', 'reflect', 'lint'] as $wrapped) {
+            if (!array_key_exists($wrapped, $args)) {
+                continue;
+            }
+            $body = research_decode_arg($args[$wrapped]);
+            $args['kind'] = $wrapped;
+            $kind = $wrapped;
+            if ($wrapped === 'lint' || !is_array($body)) {
+                break;
+            }
+            if (array_is_list($body)) {
+                $body = is_array($body[0] ?? null) ? $body[0] : [];
+            }
+            foreach (['chunk_id', 'items', 'topic_id', 'synthesis', 'claims', 'hypotheses', 'topic_ids'] as $key) {
+                if (!array_key_exists($key, $args) && array_key_exists($key, $body)) {
+                    $args[$key] = $body[$key];
+                }
+            }
+            break;
+        }
+    }
+    if (!in_array($kind, ['delta', 'topic', 'reflect', 'lint'], true)) {
+        $items = $args['items'] ?? $args['chunks'] ?? null;
+        if ($items === null && is_array($args['claims'] ?? null)) {
+            $items = $args['claims'];
+        }
+        if ((int)($args['chunk_id'] ?? 0) > 0 && $items !== null) {
+            $args['kind'] = 'delta';
+        } elseif (isset($args['hypotheses']) || isset($args['hypothesis'])) {
+            $args['kind'] = 'reflect';
+        }
+    }
+    return $args;
+}
+
+function research_normalize_call(array $args): array
+{
+    $action = strtolower(trim((string)($args['action'] ?? '')));
+    if ($action === 'reflect') {
+        $args['action'] = 'commit';
+        if (trim((string)($args['kind'] ?? '')) === '') {
+            $args['kind'] = 'reflect';
+        }
+        $action = 'commit';
+    }
+    if ($action === 'add' && array_key_exists('parent_id', $args)) {
+        $args = [
+            'action' => 'commit',
+            'name' => (string)($args['name'] ?? ''),
+            'kind' => 'reflect',
+            'hypotheses' => [[
+                'statement' => research_add_statement($args),
+                'status' => 'proposed',
+                'parent_id' => (int)$args['parent_id'],
+            ]],
+        ];
+        return $args;
+    }
+    if ($action === 'commit') {
+        return research_normalize_commit($args);
+    }
+    return $args;
+}
+
+function research_commit(PDO $db, string $slug, array $args): void
+{
+    $args = research_normalize_commit($args);
+    $kind = strtolower(trim((string)($args['kind'] ?? '')));
+    if (!in_array($kind, ['delta', 'topic', 'reflect', 'lint'], true)) {
+        research_out(['message' => research_commit_hint($slug)], 1);
     }
     $db->beginTransaction();
     try {
         if ($kind === 'delta') {
-            $result = research_commit_delta($db, $args);
+            $result = research_commit_delta($db, $slug, $args);
         } elseif ($kind === 'topic') {
             $result = research_commit_topic($db, $args);
         } elseif ($kind === 'reflect') {
@@ -433,7 +558,7 @@ function research_idea(PDO $db, string $slug, array $args): void
     ]);
 }
 
-function research_commit_delta(PDO $db, array $args): array
+function research_commit_delta(PDO $db, string $slug, array $args): array
 {
     $items = $args['items'] ?? $args['chunks'] ?? $args['claims'] ?? null;
     if (is_string($items)) {
@@ -453,11 +578,11 @@ function research_commit_delta(PDO $db, array $args): array
         }
     }
     if ($chunkId <= 0) {
-        throw new InvalidArgumentException('Pass chunk_id. A delta is {"chunk_id":6,"items":[{"kind":"reinforces","claim_id":20}]}.');
+        throw new InvalidArgumentException('Pass chunk_id. ' . research_commit_hint($slug));
     }
     $chunk = research_one($db, 'SELECT * FROM chunks WHERE id = ?', [$chunkId]);
     if (!$chunk) {
-        throw new InvalidArgumentException('No chunk #' . $chunkId . '.');
+        throw new InvalidArgumentException('No chunk #' . $chunkId . '. chunk_id is the chunk_id on the ingest packet.');
     }
     if (!is_array($items) || $items === []) {
         throw new InvalidArgumentException('Pass items, a list of claims judged against this chunk. Each one is {"kind":"reinforces","claim_id":20}. The argument name is items.');
@@ -915,7 +1040,8 @@ function research_packet(PDO $db, string $slug, string $stage, array $row): arra
         $packet['chunk'] = $chunk ? research_public_chunk($chunk) : null;
         $packet['cited_chunks'] = research_cited_chunks($db, $packet['claims'], $chunkId);
         $packet['shorten'] = !empty($payload['shorten']) || ($topic && strlen((string)$topic['synthesis']) > 3200);
-        $packet['message'] = 'Reevaluate topic #' . $topicId . ' only. Then commit kind topic.';
+        $claimId = (int)($packet['claims'][0]['id'] ?? 1);
+        $packet['message'] = 'Reevaluate topic #' . $topicId . ' only. Call commit once. Do not call next again. Do not call add. Do not call idea. {"action":"commit","name":"' . $slug . '","kind":"topic","topic_id":' . $topicId . ',"synthesis":"shorter synthesis","claims":[{"id":' . $claimId . ',"status":"confirmed"}]}';
         return $packet;
     }
     $packet['chunk_id'] = $chunkId;
@@ -924,12 +1050,17 @@ function research_packet(PDO $db, string $slug, string $stage, array $row): arra
     $packet['source'] = $chunk ? ['id' => (int)$chunk['source_id'], 'title' => (string)$chunk['source_title'], 'year' => (string)$chunk['source_year']] : [];
     $packet['claims'] = $chunk ? research_overlap($db, (string)$chunk['text']) : [];
     $packet['topics'] = research_topic_lines($db, (string)($packet['text'] ?? ''));
+    $claimId = (int)($packet['claims'][0]['id'] ?? 0);
+    $item = $claimId > 0
+        ? '{"kind":"reinforces","claim_id":' . $claimId . '}'
+        : '{"kind":"novel","text":"one sentence"}';
+    $call = 'Call commit once. Do not call next again. Do not call add. Do not call idea. ' . research_commit_delta_call($slug, $chunkId, $item) . ' ';
     $lead = $packet['section'] === 'falsification query'
-        ? 'This chunk is a falsification query. Search it with arxiv first, then web_search. A paper weighs a little more than a web page when both bear on the claim. Read a paper that bears on it with arxiv action read. Then commit kind delta for this chunk_id. '
-        : 'Judge this chunk only. Then commit kind delta for this chunk_id. ';
-    $packet['message'] = $lead . ($packet['claims'] === []
-        ? 'claims is empty. Pass items as [{"kind":"novel","text":"one sentence"}]. Do not invent a claim_id.'
-        : 'Pass chunk_id once and items, a list. reinforces is {"kind":"reinforces","claim_id":1}. claim_id is one number from claims. Do not pass claim_ids. A sentence that is not already a claim is {"kind":"novel","text":"one sentence"}.');
+        ? 'This chunk is a falsification query. Search it with arxiv first, then web_search. A paper weighs a little more than a web page when both bear on the claim. Read a paper that bears on it with arxiv action read. ' . $call
+        : 'Judge this chunk only. ' . $call;
+    $packet['message'] = $lead . ($claimId > 0
+        ? 'claim_id is one number from claims. Do not pass claim_ids. A sentence that is not already a claim is {"kind":"novel","text":"one sentence"}.'
+        : 'claims is empty. Do not invent a claim_id.');
     return $packet;
 }
 
@@ -962,8 +1093,8 @@ function research_reflect_packet(PDO $db, string $slug): array
             'cycle' => $view['cycle'],
         ],
         'message' => research_search_due($db)
-            ? 'These hypotheses are approved. For each testing hypothesis, add falsification queries, up to five in total. A query is searched with arxiv and the web on the next pass. Do not add a new hypothesis in this pass. Then stop.'
-            : 'Ideate from the tree. Read constraints.lessons before a new hypothesis. A child is one full sentence, not a short title. The one-to-four-word title is only for the first roots. A child refines, corrects, or extends its parent and is a claim a source can check. A new child hangs from a testing hypothesis. A settled hypothesis gets a child only when it has a direction. A parked hypothesis gets no children. Do not restate a refuted or parked lesson. To revisit one, put counter #<id> in falsification. A new hypothesis needs parent_id, except the first three roots. A settled hypothesis needs insight. That settles only that node. Every other testing branch stays testing. That lesson is carried up the tree. Do not read a paper in this pass.',
+            ? 'Call commit once. Do not call next again. Do not call add. Do not call idea. These hypotheses are approved. For each testing hypothesis, add falsification queries, up to five in total. A query is searched with arxiv and the web on the next pass. Do not add a new hypothesis in this pass. Then stop.'
+            : 'Call commit once. Do not call next again. Do not call add. Do not call idea. ' . research_commit_reflect_call($slug, 'one full sentence', 13) . ' Ideate from the tree. Read constraints.lessons before a new hypothesis. A child is one full sentence, not a short title. The one-to-four-word title is only for the first roots. A child refines, corrects, or extends its parent and is a claim a source can check. A new child hangs from a testing hypothesis. A settled hypothesis gets a child only when it has a direction. A parked hypothesis gets no children. Do not restate a refuted or parked lesson. To revisit one, put counter #<id> in falsification. A new hypothesis needs parent_id, except the first three roots. A settled hypothesis needs insight. That settles only that node. Every other testing branch stays testing. That lesson is carried up the tree. Do not read a paper in this pass.',
     ];
 }
 
@@ -981,7 +1112,7 @@ function research_lint_packet(PDO $db, string $slug): array
         'stage' => 'lint',
         'over_cap' => $over,
         'resolved' => $resolved,
-        'message' => 'Commit kind lint. The skill merges a duplicate title and leaves resolved contradictions in place. A long synthesis is queued to be shortened.',
+        'message' => 'Call commit once. Do not call next again. {"action":"commit","name":"' . $slug . '","kind":"lint"}. The skill merges a duplicate title and leaves resolved contradictions in place. A long synthesis is queued to be shortened.',
     ];
 }
 
