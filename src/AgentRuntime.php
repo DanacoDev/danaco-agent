@@ -667,6 +667,20 @@ class AgentRuntime
         return max(10, min(500, $turns));
     }
 
+    private function fitContext(array $messages, callable $emit): array
+    {
+        $mode = (string)$this->db->getSetting('model_mode', 'cpu_failsafe');
+        if ($this->llm->usingFailsafe) {
+            $mode = 'cpu_failsafe';
+        }
+        $total = app_services()['hardware']->effectiveContext($mode);
+        $fitted = ContextWindow::clamp($messages, $total);
+        if (!empty($fitted['clipped'])) {
+            $emit(['type' => 'context', 'used' => $fitted['used'], 'total' => $fitted['total']]);
+        }
+        return $fitted['messages'];
+    }
+
     public function run(string $agent, array $messages, array $toolHandlers, callable $emit, int $maxTurns, ?int $projectId, ?callable $shouldStop = null, bool $cloud = false, bool $scheduled = false, ?callable $betweenTurns = null, ?callable $onFallback = null): string
     {
         if (!$this->llm->usingFailsafe && ($cloud || (string)$this->db->getSetting('model_mode', '') === 'cloud')) {
@@ -796,6 +810,7 @@ class AgentRuntime
                 $show($split['visible']);
             };
             try {
+                $messages = $this->fitContext($messages, $emit);
                 $raw = $this->llm->stream($messages, function (string $token) use ($parser, $emit, $agent, &$toolNoted, $shouldStop, $markers, $guard, $present): void {
                     if ($shouldStop && $shouldStop()) {
                         throw new ChatStopped('Stopped.');
@@ -1731,6 +1746,10 @@ class AgentRuntime
         }
         if ($scheduled && $this->scheduledHumanWait($messages)) {
             $this->db->loop($agent, 'process', 'finish-check done · human step');
+            return false;
+        }
+        if ($scheduled && stripos($reply, 'awaiting approval') !== false) {
+            $this->db->loop($agent, 'process', 'finish-check done · awaiting approval');
             return false;
         }
         $prompt = $this->finishCheckPrompt($messages, $reply, $scheduled);

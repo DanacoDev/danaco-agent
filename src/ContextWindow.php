@@ -66,6 +66,133 @@ class ContextWindow
         ];
     }
 
+    public static function budget(int $total): int
+    {
+        return (int)max(256, (int)floor(max(512, $total) * 0.80));
+    }
+
+    public static function packTokens(array $messages): int
+    {
+        $used = 0;
+        foreach ($messages as $message) {
+            if (!is_array($message)) {
+                continue;
+            }
+            $used += self::tokens((string)($message['content'] ?? '')) + 4;
+        }
+        return $used;
+    }
+
+    public static function clamp(array $messages, int $total): array
+    {
+        $total = max(512, $total);
+        $budget = self::budget($total);
+        $system = null;
+        $rest = [];
+        foreach ($messages as $message) {
+            if (!is_array($message)) {
+                continue;
+            }
+            if ($system === null && (string)($message['role'] ?? '') === 'system') {
+                $system = $message;
+                continue;
+            }
+            $rest[] = $message;
+        }
+        if ($system === null) {
+            $system = ['role' => 'system', 'content' => ''];
+        }
+        $clipped = false;
+        $pack = static function () use (&$system, &$rest): array {
+            return array_merge([$system], $rest);
+        };
+        while (count($rest) > 1 && self::packTokens($pack()) > $budget) {
+            array_shift($rest);
+            $clipped = true;
+        }
+        while ($rest !== [] && self::packTokens($pack()) > $budget) {
+            $at = 0;
+            $largest = -1;
+            foreach ($rest as $i => $message) {
+                $size = self::tokens((string)($message['content'] ?? ''));
+                if ($size > $largest) {
+                    $largest = $size;
+                    $at = $i;
+                }
+            }
+            $content = (string)($rest[$at]['content'] ?? '');
+            $over = self::packTokens($pack()) - $budget;
+            $room = self::tokens($content) - $over;
+            if ($room < 24) {
+                array_splice($rest, $at, 1);
+                $clipped = true;
+                continue;
+            }
+            $next = self::clipToTokens($content, $room);
+            if ($next === $content) {
+                array_splice($rest, $at, 1);
+                $clipped = true;
+                continue;
+            }
+            $rest[$at]['content'] = $next;
+            $clipped = true;
+        }
+        if (self::packTokens($pack()) > $budget) {
+            $content = (string)($system['content'] ?? '');
+            $over = self::packTokens($pack()) - $budget;
+            $room = self::tokens($content) - $over;
+            if ($room < 24) {
+                $rest = [];
+                $over = self::tokens($content) + 4 - $budget;
+                $room = self::tokens($content) - $over;
+                $clipped = true;
+            }
+            $next = self::clipToTokens($content, max(16, $room));
+            if ($next !== $content) {
+                $system['content'] = $next;
+                $clipped = true;
+            }
+        }
+        if (self::packTokens($pack()) > $budget) {
+            $rest = [];
+            $system['content'] = self::clipToTokens((string)($system['content'] ?? ''), max(16, $budget - 4));
+            $clipped = true;
+        }
+        $packed = $pack();
+        return [
+            'messages' => $packed,
+            'used' => self::packTokens($packed),
+            'total' => $total,
+            'clipped' => $clipped,
+        ];
+    }
+
+    private static function clipToTokens(string $text, int $maxTokens): string
+    {
+        $maxTokens = max(16, $maxTokens);
+        if (self::tokens($text) <= $maxTokens) {
+            return $text;
+        }
+        $mark = "\n…[truncated]";
+        $maxChars = max(1, ($maxTokens - self::tokens($mark)) * 4);
+        $cut = function_exists('mb_substr') ? mb_substr($text, 0, $maxChars) : substr($text, 0, $maxChars);
+        $cut = rtrim($cut) . $mark;
+        $guard = 0;
+        while (self::tokens($cut) > $maxTokens && $guard < 8) {
+            $maxChars = (int)floor($maxChars * 0.8);
+            if ($maxChars < 1) {
+                return $mark;
+            }
+            $cut = function_exists('mb_substr') ? mb_substr($text, 0, $maxChars) : substr($text, 0, $maxChars);
+            $cut = rtrim($cut) . $mark;
+            $guard++;
+        }
+        if (self::tokens($cut) > $maxTokens) {
+            return $mark;
+        }
+        return $cut;
+    }
+
     private static function messageTokens(array $messages): int
     {
         $used = 0;

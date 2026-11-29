@@ -129,7 +129,7 @@ class Orchestrator
         } elseif ($this->db->parallelWork() && $this->db->taskRunning()) {
             $history = $this->withoutOpenTask($history);
         }
-        $history = ContextWindow::stripLookups($history);
+        $history = $this->withoutResearchRuns(ContextWindow::stripLookups($history));
         $total = $this->contextTotal();
         $pendingKey = 'context_compress_pending_' . max(0, $projectId);
         $pending = $this->db->getSetting($pendingKey, '0') === '1';
@@ -141,6 +141,9 @@ class Orchestrator
         $folder = is_array($project) ? (string)$project['folder_name'] : null;
         $summary = $this->memory->readContextSummary($folder);
         $until = (int)$this->db->getSetting('context_summary_until_' . max(0, $projectId), '0');
+        if (trim($summary) === '') {
+            $until = 0;
+        }
         $live = [];
         foreach ($history as $message) {
             if (trim($summary) === '' || (int)($message['id'] ?? 0) > $until) {
@@ -170,13 +173,13 @@ class Orchestrator
                 }
                 $messages[] = $row;
             }
-            return [
+            return $this->release([
                 'messages' => $messages,
                 'used' => $split['used'],
                 'total' => $split['total'],
                 'compressed' => false,
                 'updated' => false,
-            ];
+            ]);
         }
         if ($this->taskIsolate && !empty($split['compressed'])) {
             $kept = $this->keepDelegateTail($split['dropped'], $split['kept']);
@@ -186,7 +189,7 @@ class Orchestrator
             $packed = ContextWindow::apply($system, $summary, $kept, $total, 0);
             $packed['compressed'] = false;
             $packed['updated'] = false;
-            return $packed;
+            return $this->release($packed);
         }
         if ($split['compressed'] && $writeSummary) {
             $dropped = $split['dropped'];
@@ -213,10 +216,16 @@ class Orchestrator
                     $emit(['type' => 'context', 'used' => $split['used'], 'total' => $split['total']]);
                 }
                 $packed = $this->finishCompression($projectId, $folder, $system, $fresh, $kept, $summary, $total, $shouldStop, $emit);
-                if ($packed !== null) {
-                    $this->db->setSetting($pendingKey, '0');
-                    return $packed;
+                $this->db->setSetting($pendingKey, '0');
+                if ($packed === null) {
+                    if ($emit) {
+                        $emit(['type' => 'phase', 'phase' => '', 'settled' => true]);
+                    }
+                    $packed = ContextWindow::apply($system, $summary, $kept, $total, 0);
+                    $packed['compressed'] = false;
+                    $packed['updated'] = false;
                 }
+                return $this->release($packed);
             }
         }
         if ($writeSummary && $pending) {
@@ -229,7 +238,7 @@ class Orchestrator
             $packed = ContextWindow::apply($system, $summary, $live, $total, $split['used']);
             $packed['compressed'] = false;
             $packed['updated'] = false;
-            return $packed;
+            return $this->release($packed);
         }
         $messages = [['role' => 'system', 'content' => $system]];
         foreach ($history as $message) {
@@ -243,13 +252,27 @@ class Orchestrator
             }
             $messages[] = $row;
         }
-        return [
+        return $this->release([
             'messages' => $messages,
             'used' => $split['used'],
             'total' => $split['total'],
             'compressed' => false,
             'updated' => false,
-        ];
+        ]);
+    }
+
+    private function release(array $packed): array
+    {
+        $total = (int)($packed['total'] ?? 0);
+        if ($total < 512) {
+            $total = $this->contextTotal();
+        }
+        $messages = is_array($packed['messages'] ?? null) ? $packed['messages'] : [];
+        $fitted = ContextWindow::clamp($messages, $total);
+        $packed['messages'] = $fitted['messages'];
+        $packed['used'] = $fitted['used'];
+        $packed['total'] = $fitted['total'];
+        return $packed;
     }
 
     private function betweenTurns(array $messages, ?array $project, callable $emit, int $projectId, ?callable $shouldStop): array
@@ -259,7 +282,7 @@ class Orchestrator
         $pending = !$this->taskIsolate && $this->db->getSetting($pendingKey, '0') === '1';
         $last = $messages[count($messages) - 1] ?? null;
         if (is_array($last) && $this->toolWasCutOff((string)($last['content'] ?? ''))) {
-            return $this->refreshSystem($messages, $project);
+            return $this->clampRun($this->refreshSystem($messages, $project), $emit);
         }
         $previous = (string)($messages[0]['content'] ?? '');
         $rest = array_slice($messages, 1);
@@ -282,10 +305,11 @@ class Orchestrator
                 $this->db->setSetting($pendingKey, '0');
                 $emit(['type' => 'phase', 'phase' => '', 'settled' => true]);
             }
-            if ($stripped < $plain || $system !== $previous) {
-                $emit(['type' => 'context', 'used' => ContextWindow::measure($system, $rest), 'total' => $total]);
+            $fitted = ContextWindow::clamp($messages, $total);
+            if (!empty($fitted['clipped']) || $stripped < $plain || $system !== $previous) {
+                $emit(['type' => 'context', 'used' => $fitted['used'], 'total' => $fitted['total']]);
             }
-            return $messages;
+            return $fitted['messages'];
         }
         $kept = $split['kept'];
         if ($this->skills->usedNames($kept) !== $this->skills->usedNames($rest)) {
@@ -295,8 +319,7 @@ class Orchestrator
         }
         if ($this->taskIsolate) {
             $kept = $this->keepDelegateTail($split['dropped'], $kept);
-            $packed = $this->packKept($system, $kept);
-            $emit(['type' => 'context', 'used' => ContextWindow::measure($system, $kept), 'total' => $total]);
+            $packed = $this->clampRun($this->packKept($system, $kept), $emit, true);
             $after = count($packed);
             if ($after !== $before) {
                 $this->db->loop('scheduler', 'context', $before . ' → ' . $after . ' msgs', $projectId > 0 ? $projectId : null);
@@ -310,16 +333,16 @@ class Orchestrator
                 $this->db->setSetting($pendingKey, '0');
                 $emit(['type' => 'phase', 'phase' => '', 'settled' => true]);
             }
-            return $messages;
+            return $this->clampRun($messages, $emit, true);
         }
         $this->db->setSetting($pendingKey, '0');
         $emit(['type' => 'notice', 'text' => ContextWindow::NOTICE]);
-        $emit(['type' => 'context', 'used' => $packed['used'], 'total' => $packed['total']]);
-        $after = count($packed['messages']);
+        $next = $this->clampRun($packed['messages'], $emit, true);
+        $after = count($next);
         if ($after !== $before) {
             $this->db->loop('orchestrator', 'context', $before . ' → ' . $after . ' msgs', $projectId > 0 ? $projectId : null);
         }
-        return $packed['messages'];
+        return $next;
     }
 
     private function repackForFailsafe(array $messages, ?array $project, callable $emit, ?callable $shouldStop): array
@@ -332,8 +355,7 @@ class Orchestrator
         $total = $this->contextTotal();
         $split = ContextWindow::fit($system, $rest, $total);
         if (empty($split['compressed'])) {
-            $emit(['type' => 'context', 'used' => $split['used'], 'total' => $split['total']]);
-            return $messages;
+            return $this->clampRun($messages, $emit, true);
         }
         $kept = $split['kept'];
         if ($this->skills->usedNames($kept) !== $this->skills->usedNames($rest)) {
@@ -342,8 +364,7 @@ class Orchestrator
             $messages[0]['content'] = $system;
         }
         if ($this->taskIsolate) {
-            $packed = $this->packKept($messages[0]['content'], $kept);
-            $emit(['type' => 'context', 'used' => ContextWindow::measure((string)$messages[0]['content'], $kept), 'total' => $total]);
+            $packed = $this->clampRun($this->packKept($messages[0]['content'], $kept), $emit, true);
             $after = count($packed);
             if ($after !== $before) {
                 $this->db->loop('scheduler', 'context', 'failsafe · ' . $before . ' → ' . $after . ' msgs');
@@ -354,16 +375,24 @@ class Orchestrator
         $projectId = is_array($project) ? (int)($project['id'] ?? 0) : 0;
         $packed = $this->finishCompression($projectId, $folder, $bare, $split['dropped'], $kept, $this->memory->readContextSummary($folder), $total, $shouldStop, $emit);
         if ($packed === null) {
-            $emit(['type' => 'context', 'used' => $split['used'], 'total' => $split['total']]);
-            return $messages;
+            return $this->clampRun($messages, $emit, true);
         }
         $emit(['type' => 'notice', 'text' => ContextWindow::NOTICE]);
-        $emit(['type' => 'context', 'used' => $packed['used'], 'total' => $packed['total']]);
-        $after = count($packed['messages']);
+        $next = $this->clampRun($packed['messages'], $emit, true);
+        $after = count($next);
         if ($after !== $before) {
             $this->db->loop('orchestrator', 'context', 'failsafe · ' . $before . ' → ' . $after . ' msgs');
         }
-        return $packed['messages'];
+        return $next;
+    }
+
+    private function clampRun(array $messages, callable $emit, bool $tell = false): array
+    {
+        $fitted = ContextWindow::clamp($messages, $this->contextTotal());
+        if ($tell || !empty($fitted['clipped'])) {
+            $emit(['type' => 'context', 'used' => $fitted['used'], 'total' => $fitted['total']]);
+        }
+        return $fitted['messages'];
     }
 
     private function contextTotal(): int
@@ -899,6 +928,58 @@ TXT;
             $messages[] = $row;
         }
         return $messages;
+    }
+
+    private function withoutResearchRuns(array $history): array
+    {
+        $out = [];
+        $skip = false;
+        foreach ($history as $message) {
+            if (!is_array($message)) {
+                continue;
+            }
+            $content = ltrim((string)($message['content'] ?? ''));
+            $role = (string)($message['role'] ?? '');
+            $realUser = $role === 'user'
+                && !str_starts_with($content, 'TOOL RESULT ')
+                && !ContextWindow::isSteer($content);
+            if ($realUser) {
+                $skip = $this->researchTaskMessage($content);
+                if ($skip) {
+                    continue;
+                }
+                $out[] = $message;
+                continue;
+            }
+            if ($skip) {
+                continue;
+            }
+            if ($role === 'assistant' && $this->researchPaste($content)) {
+                continue;
+            }
+            if (str_starts_with($content, 'TOOL RESULT delegate:') && preg_match('/\bresearch_loop\b/', $content) === 1) {
+                continue;
+            }
+            $out[] = $message;
+        }
+        return $out;
+    }
+
+    private function researchTaskMessage(string $content): bool
+    {
+        if (!str_starts_with($content, 'Scheduled task:')) {
+            return false;
+        }
+        if (preg_match('/^Scheduled task:\s*#\d+\s+Research:/i', $content) === 1) {
+            return true;
+        }
+        return preg_match('/\bresearch_loop\b/', $content) === 1;
+    }
+
+    private function researchPaste(string $content): bool
+    {
+        return stripos($content, 'awaiting approval') !== false
+            && stripos($content, 'Pending Hypotheses') !== false;
     }
 
     private function snapshotTaskHistory(array $history): array
@@ -1617,7 +1698,7 @@ TXT;
                         $tools[$name] = function (array $args) use ($handler): string {
                             $action = strtolower(trim((string)($args['action'] ?? '')));
                             if (in_array($action, ['add', 'next', 'commit', 'review'], true)) {
-                                return 'The research loop runs this pass. Do not call research_loop action ' . $action . '. Use status to answer how it is going, or active to turn it on or off.';
+                                return 'The research loop runs this pass. Do not call research_loop action ' . $action . '. The mission stays in its database, not in this chat. Use status for the tree, or read for a source or a page. Use active to turn it on or off.';
                             }
                             return $handler($args);
                         };
