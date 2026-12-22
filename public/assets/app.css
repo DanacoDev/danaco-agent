@@ -896,6 +896,8 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
 }
 .research-cards { display: flex; flex-direction: column; gap: 10px; }
 .research-card { position: relative; padding: 12px 14px; min-height: 0; }
+.research-card.is-answer { border-color: var(--ok); }
+.research-answer { margin: 0; color: var(--ok); font-weight: 650; }
 .research-card:has(.research-actions:not(.is-locate)) h3,
 .research-card:has(.research-actions:not(.is-locate)) .research-edit,
 .research-card:has(.research-actions:not(.is-locate)) h3 + p { padding-right: 264px; }

@@ -1114,7 +1114,9 @@
           const nodes = this.researchNodes();
           const testing = nodes.filter((node) => node.status === 'testing');
           const proposed = nodes.filter((node) => node.status === 'proposed');
-          const conclusions = nodes.filter((node) => node.status === 'supported' || node.status === 'narrowed');
+          const byId = {};
+          nodes.forEach((node) => { byId[node.id] = node; });
+          const conclusions = ((this.researchBoard && this.researchBoard.answers) || []).map((answer) => byId[answer.id] || answer);
           const parked = nodes.filter((node) => node.status === 'parked');
           const results = nodes.filter((node) => node.status === 'refuted' || node.status === 'parked');
           const waiting = nodes.filter((node) => node.needs_review);
@@ -1147,7 +1149,7 @@
         researchDashEmpty() {
           if (this.researchDash === 'review') return 'No new ideas to review.';
           if (this.researchDash === 'ideas') return 'No ideas yet. Keep or park one and it shows up here.';
-          if (this.researchDash === 'conclusions') return 'No conclusion yet. Findings that hold up show up here.';
+          if (this.researchDash === 'conclusions') return 'No answer with high confidence yet.';
           if (this.researchDash === 'results') return 'Nothing has been ruled out or parked yet.';
           return 'Nothing is waiting on you.';
         },

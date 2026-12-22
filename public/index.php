@@ -571,8 +571,9 @@ header('X-Danaco: 1');
                 </div>
                 <div class="research-cards">
                   <p v-if="!researchDashItems().length" class="muted">{{ researchDashEmpty() }}</p>
-                  <article v-for="item in researchDashItems()" :key="item.id" class="research-card panel">
+                  <article v-for="(item, index) in researchDashItems()" :key="item.id" class="research-card panel" :class="{ 'is-answer': researchDash === 'conclusions' && index === 0 }">
                     <div class="research-card-mark">
+                      <p v-if="researchDash === 'conclusions' && index === 0" class="research-answer">Most probable</p>
                       <p v-if="researchBranchTitle(item)" class="research-branch">{{ researchBranchTitle(item) }}</p>
                       <button class="research-locate" type="button" aria-label="Show in tree" @click="selectResearchNodeId(item.id)">
                         <svg class="ico" aria-hidden="true"><use href="#i-research"></use></svg>

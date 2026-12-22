@@ -838,6 +838,7 @@ function research_commit_reflect(PDO $db, array $args): array
         }
         $statement = research_hypothesis_text($item);
         $status = strtolower(trim((string)($item['status'] ?? 'proposed')));
+        $confidenceGiven = array_key_exists('confidence', $item) && trim((string)$item['confidence']) !== '';
         $confidence = strtolower(trim((string)($item['confidence'] ?? 'low')));
         if (!in_array($status, ['proposed', 'testing', 'supported', 'narrowed', 'refuted', 'parked'], true)) {
             throw new InvalidArgumentException('Hypothesis status is proposed, testing, supported, narrowed, refuted, or parked.');
@@ -912,6 +913,9 @@ function research_commit_reflect(PDO $db, array $args): array
         }
         if ($statement === '') {
             $statement = (string)$current['statement'];
+        }
+        if (!$confidenceGiven) {
+            $confidence = (string)$current['confidence'];
         }
         $kids = research_one($db, 'SELECT COUNT(*) AS n FROM hypotheses WHERE parent_id = ?', [$id]);
         if ((int)($kids['n'] ?? 0) > 0) {
@@ -1094,7 +1098,7 @@ function research_reflect_packet(PDO $db, string $slug): array
         ],
         'message' => research_search_due($db)
             ? 'Call commit once. Do not call next again. Do not call add. Do not call idea. These hypotheses are approved. For each testing hypothesis, add falsification queries, up to five in total. A query is searched with arxiv and the web on the next pass. Do not add a new hypothesis in this pass. Then stop.'
-            : 'Call commit once. Do not call next again. Do not call add. Do not call idea. ' . research_commit_reflect_call($slug, 'one full sentence', 13) . ' Ideate from the tree. Read constraints.lessons before a new hypothesis. A child is one full sentence, not a short title. The one-to-four-word title is only for the first roots. A child refines, corrects, or extends its parent and is a claim a source can check. A new child hangs from a testing hypothesis. A settled hypothesis gets a child only when it has a direction. A parked hypothesis gets no children. Do not restate a refuted or parked lesson. To revisit one, put counter #<id> in falsification. A new hypothesis needs parent_id, except the first three roots. A settled hypothesis needs insight. That settles only that node. Every other testing branch stays testing. That lesson is carried up the tree. Do not read a paper in this pass.',
+            : 'Call commit once. Do not call next again. Do not call add. Do not call idea. ' . research_commit_reflect_call($slug, 'one full sentence', 13) . ' Ideate from the tree. Read constraints.lessons before a new hypothesis. A child is one full sentence, not a short title. The one-to-four-word title is only for the first roots. A child refines, corrects, or extends its parent and is a claim a source can check. A new child hangs from a testing hypothesis. A settled hypothesis gets a child only when it has a direction. A parked hypothesis gets no children. Do not restate a refuted or parked lesson. To revisit one, put counter #<id> in falsification. A new hypothesis needs parent_id, except the first three roots. A settled hypothesis needs insight. Set confidence to high when that conclusion is an answer. Use moderate when it holds but is not yet an answer. That settles only that node. Every other testing branch stays testing. That lesson is carried up the tree. Do not read a paper in this pass.',
     ];
 }
 
@@ -1152,6 +1156,16 @@ function research_status_text(PDO $db, string $slug): string
         foreach ($constraints['findings'] as $finding) {
             $text = trim((string)$finding['insight']) !== '' ? (string)$finding['insight'] : (string)$finding['statement'];
             $lines[] = '- #' . $finding['id'] . ' ' . $finding['status'] . ': ' . $text;
+        }
+    }
+    $answers = research_answers(research_board_nodes($db));
+    if ($answers === []) {
+        $lines[] = 'Answers: none with high confidence yet.';
+    } else {
+        $lines[] = 'Answers, most probable first:';
+        foreach ($answers as $answer) {
+            $text = trim((string)$answer['insight']) !== '' ? (string)$answer['insight'] : (string)$answer['statement'];
+            $lines[] = '- #' . $answer['id'] . ' ' . $answer['status'] . ' high: ' . $text;
         }
     }
     $lines[] = 'Open contradictions: ' . count($view['open_contradictions']);
@@ -1831,6 +1845,7 @@ function research_board(PDO $db, string $slug): array
         'direction' => $directed ? ['id' => (int)$directed['id'], 'text' => (string)$directed['direction']] : null,
         'constraints' => research_constraints($db),
         'best' => $best,
+        'answers' => research_answers($nodes),
         'tree' => $tree,
         'message' => research_status_text($db, $slug),
     ];
@@ -1895,13 +1910,13 @@ function research_conclude_packet(PDO $db, string $slug): array
         'hypotheses' => $view['lines'],
         'constraints' => research_constraints($db),
         'open_ids' => $open,
-        'message' => 'No branch is still testing. Commit kind reflect on the existing ideas. Set ' . $which . ' to supported or narrowed. Pass its id and insight. Omit statement to keep its wording. Do not change any other idea. Do not add a new hypothesis. Then stop.',
+        'message' => 'No branch is still testing. Commit kind reflect on the existing ideas. Set ' . $which . ' to supported or narrowed. Pass its id and insight. Set confidence to high when that conclusion is an answer. Use moderate when it holds but is not yet an answer. Omit statement to keep its wording. Do not change any other idea. Do not add a new hypothesis. Then stop.',
     ];
 }
 
 function research_board_nodes(PDO $db): array
 {
-    $rows = $db->query('SELECT id, parent_id, statement, status, confidence, insight FROM hypotheses ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+    $rows = $db->query('SELECT id, parent_id, statement, status, confidence, insight, claim_ids FROM hypotheses ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
     $nodes = [];
     foreach ($rows as $row) {
         $nodes[(int)$row['id']] = $row;
@@ -2154,27 +2169,66 @@ function research_clip(string $text, int $max): string
     return substr($text, 0, $max - 3) . '...';
 }
 
-function research_best(array $nodes): ?array
+function research_claim_count(array $node): int
 {
-    $rank = ['high' => 3, 'moderate' => 2, 'low' => 1];
+    if (isset($node['claims']) && is_array($node['claims'])) {
+        return count($node['claims']);
+    }
+    $count = 0;
+    foreach (explode(',', (string)($node['claim_ids'] ?? '')) as $claimId) {
+        if ((int)$claimId > 0) {
+            $count++;
+        }
+    }
+    return $count;
+}
+
+function research_answers(array $nodes): array
+{
     $cands = [];
     foreach ($nodes as $node) {
-        if (!in_array($node['status'], ['supported', 'narrowed'], true)) {
+        if (!in_array((string)$node['status'], ['supported', 'narrowed'], true)) {
+            continue;
+        }
+        if ((string)$node['confidence'] !== 'high') {
             continue;
         }
         $cands[] = $node;
     }
-    if ($cands === []) {
+    usort($cands, static function (array $a, array $b): int {
+        $supported = ((string)$b['status'] === 'supported' ? 1 : 0) <=> ((string)$a['status'] === 'supported' ? 1 : 0);
+        if ($supported !== 0) {
+            return $supported;
+        }
+        $claims = research_claim_count($b) <=> research_claim_count($a);
+        if ($claims !== 0) {
+            return $claims;
+        }
+        return (int)$b['id'] <=> (int)$a['id'];
+    });
+    $answers = [];
+    foreach ($cands as $node) {
+        $answers[] = [
+            'id' => (int)$node['id'],
+            'statement' => (string)$node['statement'],
+            'insight' => (string)($node['insight'] ?? ''),
+            'status' => (string)$node['status'],
+            'confidence' => 'high',
+        ];
+    }
+    return $answers;
+}
+
+function research_best(array $nodes): ?array
+{
+    $answers = research_answers($nodes);
+    if ($answers === []) {
         return null;
     }
-    usort($cands, static function (array $a, array $b) use ($rank): int {
-        $score = ($rank[$b['confidence']] ?? 0) <=> ($rank[$a['confidence']] ?? 0);
-        if ($score !== 0) {
-            return $score;
-        }
-        return $b['id'] <=> $a['id'];
-    });
-    $node = $cands[0];
+    $node = $nodes[$answers[0]['id']] ?? null;
+    if (!is_array($node)) {
+        return null;
+    }
     $chain = [];
     $guard = 0;
     $cursor = $node;
