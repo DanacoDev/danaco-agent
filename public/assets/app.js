@@ -4597,12 +4597,15 @@
         wfNodeByKey(key) {
           return ((this.workflow && this.workflow.nodes) || []).find((node) => node.node_key === key) || null;
         },
+        wfNodeWidth(node) {
+          return node && node.type === 'trigger' ? 176 : 148;
+        },
         wfEdgePath(edge) {
           const from = this.wfNodeByKey(edge.from_key);
           const to = this.wfNodeByKey(edge.to_key);
           if (!from || !to) return '';
-          const x1 = Number(from.pos_x) + 148;
-          const y1 = Number(from.pos_y) + 36;
+          const x1 = Number(from.pos_x) + this.wfNodeWidth(from);
+          const y1 = Number(from.pos_y) + (from.type === 'trigger' ? 59 : 36);
           const x2 = Number(to.pos_x);
           const y2 = Number(to.pos_y) + 36;
           const dx = Math.max(40, Math.abs(x2 - x1) / 2);
@@ -4612,8 +4615,8 @@
           if (!this.wfConnect) return '';
           const from = this.wfNodeByKey(this.wfConnect.from);
           if (!from) return '';
-          const x1 = Number(from.pos_x) + 148;
-          const y1 = Number(from.pos_y) + 36;
+          const x1 = Number(from.pos_x) + this.wfNodeWidth(from);
+          const y1 = Number(from.pos_y) + (from.type === 'trigger' ? 59 : 36);
           const x2 = this.wfPointer.x;
           const y2 = this.wfPointer.y;
           const dx = Math.max(40, Math.abs(x2 - x1) / 2);
@@ -4660,6 +4663,10 @@
           if (node.type === 'condition' && !node.config.op) node.config.op = 'not_empty';
           return node;
         },
+        workflowFieldFocused() {
+          const el = document.activeElement;
+          return !!(el && el.closest && el.closest('.workflow-meta, .wf-inspector'));
+        },
         async loadWorkflows(quiet) {
           this.workflowError = quiet ? this.workflowError : '';
           if (!this.projectId) {
@@ -4672,7 +4679,7 @@
             this.workflows = data.workflows || [];
             if (this.workflow) {
               const fresh = this.workflows.find((item) => item.id === this.workflow.id);
-              if (fresh && !this.wfDrag && !this.wfConnect) {
+              if (fresh && !this.wfDrag && !this.wfConnect && !this.workflowFieldFocused()) {
                 this.workflow = fresh;
                 (this.workflow.nodes || []).forEach((node) => this.ensureNodeConfig(node));
               } else if (!fresh) {
@@ -4691,7 +4698,7 @@
             const data = await this.api('/api/workflows/' + id);
             this.workflow = data.workflow;
             (this.workflow.nodes || []).forEach((node) => this.ensureNodeConfig(node));
-            this.workflowSelected = (this.workflow.nodes[0] && this.workflow.nodes[0].node_key) || '';
+            this.workflowSelected = '';
           } catch (error) {
             this.workflowError = error.message;
           }
@@ -4738,11 +4745,22 @@
             edges: this.workflow.edges
           };
         },
-        onWorkflowTriggerChange() {
-          if (this.workflow && this.workflow.trigger_kind === 'schedule' && (!this.workflow.trigger_interval || this.workflow.trigger_interval === 'none')) {
+        setWorkflowTrigger(kind) {
+          if (!this.workflow) return;
+          this.workflow.trigger_kind = kind === 'schedule' ? 'schedule' : 'manual';
+          if (this.workflow.trigger_kind === 'schedule' && (!this.workflow.trigger_interval || this.workflow.trigger_interval === 'none')) {
             this.workflow.trigger_interval = 'daily';
           }
+          const trigger = (this.workflow.nodes || []).find((node) => node.type === 'trigger');
+          if (trigger) {
+            trigger.title = this.workflow.trigger_kind === 'schedule' ? 'Schedule' : 'Manual start';
+            this.workflowSelected = trigger.node_key;
+          }
           this.saveOpenWorkflow();
+        },
+        clearWorkflowNode() {
+          this.workflowSelected = '';
+          this.wfAddFrom = '';
         },
         async saveOpenWorkflow() {
           if (!this.workflow) return;
@@ -4845,7 +4863,7 @@
         },
         onWfNodeDown(node, event) {
           if (event.button !== 0) return;
-          if (event.target.closest('.wf-handle, .wf-plus, .wf-add-menu')) return;
+          if (event.target.closest('.wf-handle, .wf-plus, .wf-add-menu, .wf-trigger-choices')) return;
           const point = this.canvasPoint(event);
           this.wfDrag = { key: node.node_key, dx: point.x - Number(node.pos_x), dy: point.y - Number(node.pos_y) };
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -4869,7 +4887,9 @@
           if (this.wfConnect) {
             const point = this.canvasPoint(event);
             const hit = (this.workflow.nodes || []).find((node) => {
-              return point.x >= node.pos_x && point.x <= node.pos_x + 148 && point.y >= node.pos_y && point.y <= node.pos_y + 78;
+              const width = this.wfNodeWidth(node);
+            const height = node.type === 'trigger' ? 108 : 78;
+            return point.x >= node.pos_x && point.x <= node.pos_x + width && point.y >= node.pos_y && point.y <= node.pos_y + height;
             });
             if (hit && hit.node_key !== this.wfConnect.from) {
               const exists = this.workflow.edges.some((edge) => edge.from_key === this.wfConnect.from && edge.to_key === hit.node_key && edge.condition === this.wfConnect.condition);
