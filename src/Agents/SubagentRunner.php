@@ -207,6 +207,7 @@ TXT;
         }
         if ($agent === 'consultant') {
             $expand[] = 'tasklist';
+            $expand[] = 'workflow';
             $expand[] = 'research_loop';
         }
         if ($agent === 'researcher') {
@@ -524,8 +525,6 @@ TXT;
             }
             $status = $board->column($task);
             $open = $this->currentOpenStep($task);
-            $recurrence = strtolower(trim((string)($task['recurrence_interval'] ?? 'none')));
-            $repeats = $recurrence !== '' && $recurrence !== 'none';
             if ($status === 'done') {
                 $tail = ' Task is done. Do not delegate it again.';
             } elseif ($open) {
@@ -534,8 +533,6 @@ TXT;
                 if ($stepAgent === 'human' || $stepAgent === 'user') {
                     $tail .= ' It is for the user. Do not cross it off.';
                 }
-            } elseif ($repeats) {
-                $tail = ' The steps for this run are finished. Leave the task in progress. Do not delegate it again.';
             } else {
                 $tail = ' The main agent checks this and updates the task.';
             }
@@ -640,9 +637,6 @@ TXT;
             ];
             if (array_key_exists('schedule_time', $task)) {
                 $payload['schedule_time'] = $task['schedule_time'];
-            }
-            if (array_key_exists('recurrence', $task) || array_key_exists('recurrence_interval', $task)) {
-                $payload['recurrence'] = $task['recurrence'] ?? $task['recurrence_interval'];
             }
             try {
                 $saved = $board->create($projectId, $payload, false);
@@ -828,6 +822,12 @@ TXT;
             },
             'tasklist' => function (array $args) use ($projectId, $agent): string {
                 return $this->kanbanResult($projectId, $args, $agent === 'consultant');
+            },
+            'workflow' => function (array $args) use ($projectId, $agent): string {
+                if ($agent !== 'consultant') {
+                    return 'Only the main agent or the consultant can change workflows.';
+                }
+                return (new Workflow($this->db))->handle($projectId, $args);
             },
             'task_breakdown' => function (): string {
                 return 'Only the main agent can add tasks. Add a result to the task you were given with tasklist action result.';

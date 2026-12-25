@@ -97,6 +97,7 @@ header('X-Danaco: 1');
   <symbol id="i-chat" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M5 6.5h14v9H8l-3 3z"/></symbol>
   <symbol id="i-tasks" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v6h-4z"/></symbol>
   <symbol id="i-research" viewBox="0 0 24 24"><circle cx="6" cy="7" r="2.1" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17" cy="6.5" r="2.1" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="16.5" cy="17" r="2.1" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 7.4h6.6M7.4 8.8l7.4 6.2"/></symbol>
+  <symbol id="i-workflow" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="6" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="14.5" y="4.5" width="6" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="9" y="14.5" width="6" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M9.5 7h5M6.5 9.5v3.2c0 1.2.8 1.8 2 1.8H12M17.5 9.5v3.2c0 1.2-.8 1.8-2 1.8H12"/></symbol>
   <symbol id="i-workspace" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M3 7h7l2 2h9v9H3z"/></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M3 8.5h6.2l1.6-2h4.4l1.6 2H21v10H3z"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M7 3.5h7.2L19 8.2V20.5H7zM14.2 3.8V8.2H18.5M10 12.5h6M10 16h4"/></symbol>
@@ -352,18 +353,6 @@ header('X-Danaco: 1');
                       <option value="never">Never (inactivated)</option>
                     </select>
                   </label>
-                  <label class="field">Repeat
-                    <select v-model="taskEdit.recurrence_interval">
-                      <option value="none">run once</option>
-                      <option value="5min">every 5 min</option>
-                      <option value="15min">every 15 min</option>
-                      <option value="30min">every 30 min</option>
-                      <option value="hourly">hourly</option>
-                      <option value="daily">daily</option>
-                      <option value="weekly">weekly</option>
-                      <option value="monthly">monthly</option>
-                    </select>
-                  </label>
                 </div>
                 <label v-if="taskEdit.when==='at'" class="field">When<input type="datetime-local" v-model="taskEdit.schedule_time"></label>
                 <p v-if="taskError" class="form-error">{{ taskError }}</p>
@@ -387,7 +376,7 @@ header('X-Danaco: 1');
                     <span v-if="taskNextRun(task)" class="task-when">{{ taskNextRun(task) }}</span>
                   </span>
                   <span class="task-tools">
-                    <button v-if="taskStatus(task)==='done' && !taskRepeats(task)" class="task-edit" type="button" aria-label="Archive task" @click="archiveTask(task)">
+                    <button v-if="taskStatus(task)==='done'" class="task-edit" type="button" aria-label="Archive task" @click="archiveTask(task)">
                       <svg class="ico" aria-hidden="true"><use href="#i-archive"></use></svg>
                     </button>
                     <button class="task-edit" type="button" :aria-label="openTask === task.id ? 'Close' : 'Edit'" @click="toggleTask(task)">
@@ -461,18 +450,6 @@ header('X-Danaco: 1');
                       <select v-model="taskEdit.when" @change="onTaskWhen">
                         <option value="at">at a time</option>
                         <option value="never">Never (inactivated)</option>
-                      </select>
-                    </label>
-                    <label class="field">Repeat
-                      <select v-model="taskEdit.recurrence_interval">
-                        <option value="none">run once</option>
-                        <option value="5min">every 5 min</option>
-                        <option value="15min">every 15 min</option>
-                        <option value="30min">every 30 min</option>
-                        <option value="hourly">hourly</option>
-                        <option value="daily">daily</option>
-                        <option value="weekly">weekly</option>
-                        <option value="monthly">monthly</option>
                       </select>
                     </label>
                   </div>
@@ -705,6 +682,130 @@ header('X-Danaco: 1');
                   <button class="btn" type="button" @click="researchFormOpen = false">Cancel</button>
                 </div>
               </form>
+            </div>
+          </section>
+
+          <section v-else-if="tab==='workflows'" class="view workflows-view">
+            <div class="view-head">
+              <h2>Workflows</h2>
+              <div class="view-actions">
+                <button class="btn btn-gold" type="button" :disabled="!projectId || workflowBusy" @click="newWorkflow">Add workflow</button>
+                <button v-if="workflow" class="btn" type="button" :disabled="workflowBusy" @click="runOpenWorkflow">Run now</button>
+                <button v-if="workflow && workflow.active" class="btn" type="button" :disabled="workflowBusy" @click="setWorkflowActive(false)">Pause</button>
+                <button v-else-if="workflow" class="btn" type="button" :disabled="workflowBusy" @click="setWorkflowActive(true)">Resume</button>
+                <button v-if="workflow" class="btn" type="button" @click="workflowHistoryOpen = !workflowHistoryOpen">History</button>
+                <button v-if="workflow" class="btn" type="button" :disabled="workflowBusy" @click="deleteOpenWorkflow">Delete</button>
+              </div>
+            </div>
+            <p v-if="!projectId" class="empty">Open a project to see its workflows.</p>
+            <p v-if="workflowError" class="form-error">{{ workflowError }}</p>
+            <div v-if="projectId" class="workflow-layout">
+              <aside class="workflow-list">
+                <p v-if="!workflows.length" class="muted">No workflows yet.</p>
+                <button v-for="item in workflows" :key="item.id" type="button" class="workflow-card" :class="{ active: workflow && workflow.id === item.id }" @click="openWorkflow(item.id)">
+                  <strong>{{ item.title }}</strong>
+                  <span class="muted">{{ item.active ? 'Active' : 'Paused' }} · {{ workflowTriggerLabel(item) }}</span>
+                  <span v-if="item.description" class="workflow-card-desc">{{ item.description }}</span>
+                  <span class="muted">{{ workflowLastRunLabel(item) }}</span>
+                </button>
+              </aside>
+              <div v-if="workflow" class="workflow-editor">
+                <label class="field">Title<input v-model="workflow.title" maxlength="125" @change="saveOpenWorkflow"></label>
+                <label class="field">Description<textarea v-model="workflow.description" rows="3" placeholder="What this workflow does, when it runs, and what the result should be" @change="saveOpenWorkflow"></textarea></label>
+                <div class="workflow-trigger">
+                  <label class="field">Trigger
+                    <select v-model="workflow.trigger_kind" @change="onWorkflowTriggerChange">
+                      <option value="manual">Manual</option>
+                      <option value="schedule">Schedule</option>
+                    </select>
+                  </label>
+                  <label v-if="workflow.trigger_kind === 'schedule'" class="field">Interval
+                    <select v-model="workflow.trigger_interval" @change="saveOpenWorkflow">
+                      <option value="5min">Every 5 minutes</option>
+                      <option value="15min">Every 15 minutes</option>
+                      <option value="30min">Every 30 minutes</option>
+                      <option value="hourly">Hourly</option>
+                      <option value="daily">Daily</option>
+                      <option value="weekly">Weekly</option>
+                      <option value="monthly">Monthly</option>
+                    </select>
+                  </label>
+                  <label v-if="workflow.trigger_kind === 'schedule'" class="field">Clock time
+                    <input v-model="workflow.schedule_time" placeholder="YYYY-MM-DD HH:MM" @change="saveOpenWorkflow">
+                  </label>
+                </div>
+                <p v-if="workflowWaitRun()" class="banner">Waiting for your approval. <button class="btn btn-gold" type="button" :disabled="workflowBusy" @click="approveOpenWorkflow">Approve</button></p>
+                <div class="wf-stage">
+                  <div class="wf-canvas" ref="wfCanvas" @pointermove="onWfPointerMove" @pointerup="onWfPointerUp" @pointerleave="onWfPointerUp">
+                    <svg class="wf-edges" :width="wfCanvasSize().w" :height="wfCanvasSize().h">
+                      <path v-for="(edge, index) in workflow.edges" :key="'e'+index" :d="wfEdgePath(edge)" :class="{ taken: wfEdgeTaken(edge), skipped: wfEdgeSkipped(edge) }"></path>
+                      <path v-if="wfConnect" :d="wfConnectPath()" class="draft"></path>
+                    </svg>
+                    <article v-for="node in workflow.nodes" :key="node.node_key" class="wf-node" :class="['is-' + node.type, wfNodeClass(node), { picked: workflowSelected === node.node_key }]" :style="{ left: node.pos_x + 'px', top: node.pos_y + 'px' }" @pointerdown="onWfNodeDown(node, $event)" @click.stop="selectWorkflowNode(node.node_key)">
+                      <span class="wf-node-icon">{{ wfNodeMark(node) }}</span>
+                      <strong>{{ node.title }}</strong>
+                      <span class="muted">{{ node.type }}</span>
+                      <button v-if="node.type === 'condition'" class="wf-handle is-yes" type="button" aria-label="Yes path" @pointerdown.stop="startWfConnect(node, 'yes', $event)">yes</button>
+                      <button v-if="node.type === 'condition'" class="wf-handle is-no" type="button" aria-label="No path" @pointerdown.stop="startWfConnect(node, 'no', $event)">no</button>
+                      <button v-else class="wf-handle" type="button" aria-label="Connect" @pointerdown.stop="startWfConnect(node, '', $event)"></button>
+                      <button class="wf-plus" type="button" aria-label="Add next node" @click.stop="openWfAdd(node.node_key, '')">+</button>
+                      <button v-if="node.type === 'condition'" class="wf-plus is-yes" type="button" aria-label="Add yes node" @click.stop="openWfAdd(node.node_key, 'yes')">+</button>
+                      <button v-if="node.type === 'condition'" class="wf-plus is-no" type="button" aria-label="Add no node" @click.stop="openWfAdd(node.node_key, 'no')">+</button>
+                    </article>
+                    <div v-if="wfAddFrom" class="wf-add-menu" :style="wfAddMenuStyle()">
+                      <button v-for="kind in wfNodeTypes" :key="kind" type="button" @click="addWorkflowNode(kind)">{{ kind }}</button>
+                    </div>
+                  </div>
+                  <aside v-if="workflowNode()" class="wf-inspector">
+                    <h3>{{ workflowNode().title }}</h3>
+                    <label class="field">Node title<input v-model="workflowNode().title" @change="saveOpenWorkflow"></label>
+                    <template v-if="workflowNode().type === 'agent'">
+                      <label class="field">Agent
+                        <select v-model="workflowNode().config.agent" @change="saveOpenWorkflow">
+                          <option>researcher</option>
+                          <option>writer</option>
+                          <option>coder</option>
+                          <option>analyst</option>
+                          <option>marketer</option>
+                          <option>consultant</option>
+                        </select>
+                      </label>
+                      <label class="field">Instruction<textarea v-model="workflowNode().config.instruction" rows="5" @change="saveOpenWorkflow"></textarea></label>
+                    </template>
+                    <template v-else-if="workflowNode().type === 'skill'">
+                      <label class="field">Skill<input v-model="workflowNode().config.skill" @change="saveOpenWorkflow"></label>
+                    </template>
+                    <template v-else-if="workflowNode().type === 'mcp'">
+                      <label class="field">Server<input v-model="workflowNode().config.server" @change="saveOpenWorkflow"></label>
+                      <label class="field">Tool<input v-model="workflowNode().config.tool" @change="saveOpenWorkflow"></label>
+                    </template>
+                    <template v-else-if="workflowNode().type === 'condition'">
+                      <label class="field">Test
+                        <select v-model="workflowNode().config.op" @change="saveOpenWorkflow">
+                          <option value="contains">Contains</option>
+                          <option value="success">Succeeded</option>
+                          <option value="failed">Failed</option>
+                          <option value="empty">Empty</option>
+                          <option value="not_empty">Not empty</option>
+                        </select>
+                      </label>
+                      <label v-if="workflowNode().config.op === 'contains'" class="field">Value<input v-model="workflowNode().config.value" @change="saveOpenWorkflow"></label>
+                    </template>
+                    <p v-if="wfNodeResult(workflowNode().node_key)" class="wf-result">{{ wfNodeResult(workflowNode().node_key) }}</p>
+                    <button v-if="workflowNode().type !== 'trigger'" class="btn" type="button" @click="removeWorkflowNode(workflowNode().node_key)">Remove node</button>
+                  </aside>
+                </div>
+                <div v-if="workflowHistoryOpen" class="workflow-history">
+                  <h3>Run history</h3>
+                  <p v-if="!(workflow.runs && workflow.runs.length)" class="muted">No runs yet.</p>
+                  <article v-for="run in workflow.runs" :key="run.id" class="workflow-run">
+                    <strong>#{{ run.id }} · {{ run.status }}</strong>
+                    <span class="muted">{{ run.started_at }}</span>
+                    <p v-if="run.result">{{ run.result }}</p>
+                  </article>
+                </div>
+              </div>
+              <p v-else class="muted">Choose a workflow, or add one.</p>
             </div>
           </section>
 

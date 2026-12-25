@@ -22,6 +22,7 @@ class Kanban
         $inactivate = $this->inactivated($args['schedule_time'] ?? null);
         $schedule = $inactivate ? null : $this->schedule($args['schedule_time'] ?? null);
         $recurrence = $this->recurrence((string)($args['recurrence'] ?? $args['recurrence_interval'] ?? 'none'));
+        $this->rejectRepeat($args);
         $this->rejectIdea($args, $schedule, $recurrence, $byUser);
         $steps = $this->stepItems($args);
         if (!$byUser && $steps === []) {
@@ -48,7 +49,7 @@ class Kanban
             'status' => $inactivate ? 'in_progress' : $this->place((string)($args['status'] ?? 'in_progress'), $schedule, $recurrence, $byUser),
             'assigned_agent' => $agent,
             'schedule_time' => $schedule,
-            'recurrence_interval' => $recurrence,
+            'recurrence_interval' => 'none',
         ]);
         if ($inactivate) {
             $task = $this->db->updateTask((int)$task['id'], ['held' => 1, 'schedule_time' => null, 'status' => 'in_progress']);
@@ -141,7 +142,7 @@ class Kanban
         $steps = $this->stepItems($args);
         $hasSteps = array_key_exists('steps', $args) || array_key_exists('subtasks', $args);
         if (!$byUser && $hasSteps && $this->researchSetup($args, $existing)) {
-            throw new InvalidArgumentException('That research task is fixed. It was not changed. Do not rewrite the steps. To pause it, set schedule_time to never. A clock time and recurrence 15min turns it back on.');
+            throw new InvalidArgumentException('That research task is fixed. It was not changed. Do not rewrite the steps. To pause it, set schedule_time to never.');
         }
         if (!$byUser && $hasSteps) {
             if ($steps === []) {
@@ -164,9 +165,8 @@ class Kanban
         }
         $inactivate = array_key_exists('schedule_time', $args) && $this->inactivated($args['schedule_time']);
         $schedule = $inactivate ? null : (array_key_exists('schedule_time', $args) ? $this->schedule($args['schedule_time'], $byUser) : ($existing['schedule_time'] ?? null));
-        $recurrence = array_key_exists('recurrence', $args) || array_key_exists('recurrence_interval', $args)
-            ? $this->recurrence((string)($args['recurrence'] ?? $args['recurrence_interval'] ?? 'none'))
-            : (string)($existing['recurrence_interval'] ?? 'none');
+        $this->rejectRepeat($args);
+        $recurrence = 'none';
         if (!$inactivate && $byUser && array_key_exists('description', $args)) {
             $newDescription = trim((string)($fields['description'] ?? ''));
             $oldDescription = trim((string)($existing['description'] ?? ''));
@@ -180,10 +180,8 @@ class Kanban
         if (array_key_exists('schedule_time', $args) || array_key_exists('schedule_time', $fields)) {
             $fields['schedule_time'] = $schedule;
         }
-        if (array_key_exists('recurrence', $args) || array_key_exists('recurrence_interval', $args)) {
-            $fields['recurrence_interval'] = $recurrence;
-        }
-        if (array_key_exists('status', $args) || array_key_exists('schedule_time', $args) || array_key_exists('schedule_time', $fields) || array_key_exists('recurrence', $args) || array_key_exists('recurrence_interval', $args)) {
+        $fields['recurrence_interval'] = 'none';
+        if (array_key_exists('status', $args) || array_key_exists('schedule_time', $args) || array_key_exists('schedule_time', $fields)) {
             $keepArchived = (string)($existing['status'] ?? '') === 'archived' && !array_key_exists('status', $args);
             $status = $this->place((string)($args['status'] ?? $existing['status'] ?? 'in_progress'), $schedule, $recurrence, $byUser, $keepArchived);
             $fields['status'] = $status;
@@ -270,11 +268,6 @@ class Kanban
                 return true;
             }
         }
-        if (array_key_exists('recurrence', $args) || array_key_exists('recurrence_interval', $args)) {
-            if ($recurrence !== (string)($existing['recurrence_interval'] ?? 'none')) {
-                return true;
-            }
-        }
         return $status === 'done' || $status === 'archived';
     }
 
@@ -303,11 +296,7 @@ class Kanban
             } else {
                 $line .= ' immediately';
             }
-            if (($task['recurrence_interval'] ?? 'none') !== 'none') {
-                $line .= ' ' . $task['recurrence_interval'];
-            } else {
-                $line .= ' run once';
-            }
+            $line .= ' run once';
             if ((int)($task['held'] ?? 0) === 1 && !empty($task['schedule_time'])) {
                 $line .= ' held';
             }
@@ -414,9 +403,6 @@ class Kanban
 
     public function column(array $task): string
     {
-        if ($this->repeats((string)($task['recurrence_interval'] ?? 'none'))) {
-            return 'in_progress';
-        }
         $status = (string)($task['status'] ?? '');
         if ($status === 'review') {
             return 'done';
@@ -458,9 +444,6 @@ class Kanban
         if (!in_array($status, ['in_progress', 'done', 'archived'], true)) {
             $status = 'in_progress';
         }
-        if ($this->repeats($recurrence) && in_array($status, ['done', 'archived'], true)) {
-            return 'in_progress';
-        }
         return $status;
     }
 
@@ -473,7 +456,7 @@ class Kanban
         if (!in_array($status, ['backlog', 'todo', 'to_do', 'later', 'queued'], true)) {
             return;
         }
-        if ($this->isScheduled($schedule, $recurrence)) {
+        if (is_string($schedule) && $schedule !== '') {
             return;
         }
         throw new InvalidArgumentException('There is no backlog. To keep a task without running it, set schedule_time to never. That inactivates it. A task runs now, or it has a real clock time.');
@@ -1093,26 +1076,21 @@ class Kanban
         return in_array($agent, ['orchestrator', 'researcher', 'writer', 'coder', 'analyst', 'marketer', 'consultant', 'human'], true) ? $agent : 'orchestrator';
     }
 
+    private function rejectRepeat(array $args): void
+    {
+        if (!array_key_exists('recurrence', $args) && !array_key_exists('recurrence_interval', $args)) {
+            return;
+        }
+        $value = strtolower(trim((string)($args['recurrence'] ?? $args['recurrence_interval'] ?? 'none')));
+        if ($value === '' || $value === 'none' || $value === 'run once' || $value === 'once') {
+            return;
+        }
+        throw new InvalidArgumentException('A task runs once. It was not saved. Repeating work is a workflow, not a task.');
+    }
+
     private function recurrence(string $value): string
     {
-        $value = strtolower(trim($value));
-        $aliases = [
-            'every 5 min' => '5min',
-            'every 5 minutes' => '5min',
-            '5 min' => '5min',
-            'every 15 min' => '15min',
-            'every 15 minutes' => '15min',
-            '15 min' => '15min',
-            'every 30 min' => '30min',
-            'every 30 minutes' => '30min',
-            '30 min' => '30min',
-            'every hour' => 'hourly',
-            'hour' => 'hourly',
-            'every month' => 'monthly',
-            'month' => 'monthly',
-        ];
-        $value = $aliases[$value] ?? $value;
-        return in_array($value, ['none', '5min', '15min', '30min', 'hourly', 'daily', 'weekly', 'monthly'], true) ? $value : 'none';
+        return 'none';
     }
 
     private function soon(): string

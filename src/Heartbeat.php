@@ -37,6 +37,29 @@ class Heartbeat
             if ((string)$job['kind'] === 'research') {
                 continue;
             }
+            if ((string)$job['kind'] === 'workflow') {
+                if ($this->taskSlotTaken() || (new WorkflowRunner($this->db))->slotTaken()) {
+                    $this->traceJob($job, 'Skipped job ' . $id . ' · workflow still running');
+                    continue;
+                }
+                $payload = json_decode((string)($job['payload'] ?? ''), true);
+                if (!is_array($payload)) {
+                    $payload = [];
+                }
+                $workflowId = (int)($job['ref_id'] ?? $payload['workflow_id'] ?? 0);
+                $runId = (int)($payload['run_id'] ?? 0);
+                $workflow = $workflowId > 0 ? $this->db->workflow($workflowId) : null;
+                if (!$workflow) {
+                    $this->traceJob($job, 'Workflow missing · job ' . $id . ' closed');
+                    $this->db->finishJob($id);
+                    continue;
+                }
+                $this->db->bumpJob($id);
+                $this->traceJob($job, 'Bumped job ' . $id . ' · attempt ' . ($attempt + 1));
+                $this->traceJob($job, 'Retry started · job ' . $id . ' · background');
+                (new WorkflowRunner($this->db))->launch($workflow, $runId > 0 ? $runId : null, true, $id);
+                continue;
+            }
             if ((string)$job['kind'] === 'task') {
                 if ($this->closeFinishedOccurrence($job)) {
                     continue;
@@ -167,6 +190,9 @@ class Heartbeat
             if ($name === 'orchestrator' && $kind === 'task' && !$parallel) {
                 return $job;
             }
+            if ($name === 'orchestrator' && $kind === 'workflow') {
+                return $job;
+            }
             if ($kind === 'subagent' && (string)($job['payload']['agent'] ?? '') === $name) {
                 return $job;
             }
@@ -199,7 +225,7 @@ class Heartbeat
             $this->settleIfDue($task);
             return;
         }
-        if (!$ownJob && !$this->repeats((string)($task['recurrence_interval'] ?? 'none'))) {
+        if (!$ownJob) {
             $fresh = $this->db->task($taskId) ?? $task;
             if ((new Kanban($this->db))->column($fresh) === 'done') {
                 $this->db->finishJob($jobId);
@@ -766,9 +792,6 @@ class Heartbeat
             }
             return 'due';
         }
-        if ($this->repeats((string)($task['recurrence_interval'] ?? 'none')) && $this->db->taskRanSince((int)$task['id'], null)) {
-            return 'ran';
-        }
         return 'due';
     }
 
@@ -863,23 +886,6 @@ class Heartbeat
             return;
         }
         $board = new Kanban($this->db);
-        $next = $this->nextSchedule((string)($task['recurrence_interval'] ?? 'none'), (string)($task['schedule_time'] ?? ''));
-        if ($next) {
-            $line = 'Task ' . (int)$task['id'] . ' rescheduled · ' . $next;
-            if ($failed || $noted) {
-                $line .= ' · result noted';
-            }
-            $this->db->loopWrite(null, $projectId > 0 ? $projectId : null, 'orchestrator', 'process', $line);
-            $fields = ['status' => 'in_progress', 'schedule_time' => $next, 'failed' => $failed ? 1 : 0];
-            if ($failed || $noted) {
-                $fields['result'] = $result;
-            } elseif ((int)($task['failed'] ?? 0) === 1) {
-                $fields['result'] = '';
-            }
-            $board->move((int)$task['id'], $fields, false);
-            $this->reopenFinishedSteps((int)$task['id']);
-            return;
-        }
         if ($this->openHumanStep($task)) {
             if (trim($result) !== '') {
                 $board->move((int)$task['id'], [
@@ -967,10 +973,6 @@ class Heartbeat
         $run = [];
         $overdue = [];
         foreach ($due as $task) {
-            if ($this->missedRepeat($task)) {
-                $this->skipMissedRepeat($task);
-                continue;
-            }
             if ($this->overdueOnce($task)) {
                 $overdue[] = $task;
                 continue;
@@ -1030,9 +1032,6 @@ class Heartbeat
 
     private function overdueOnce(array $task): bool
     {
-        if ($this->repeats((string)($task['recurrence_interval'] ?? 'none'))) {
-            return false;
-        }
         $when = trim((string)($task['schedule_time'] ?? ''));
         $at = $when !== '' ? strtotime($when) : false;
         if ($at === false) {

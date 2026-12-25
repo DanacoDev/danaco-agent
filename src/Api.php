@@ -28,6 +28,13 @@ class Api
         $router->add('PATCH', '#^/api/subtasks/(?P<id>\d+)$#', $this->guard(fn(array $args) => $this->updateSubtask((int)$args['id'])));
         $router->add('POST', '#^/api/subtasks/(?P<id>\d+)/delete$#', $this->guard(fn(array $args) => $this->deleteSubtask((int)$args['id'])));
         $router->add('POST', '#^/api/tasks/finished/clear$#', $this->guard(fn() => $this->clearFinishedTasks()));
+        $router->add('GET', '#^/api/workflows$#', $this->guard(fn() => $this->workflows()));
+        $router->add('POST', '#^/api/workflows$#', $this->guard(fn() => $this->createWorkflow()));
+        $router->add('GET', '#^/api/workflows/(?P<id>\d+)$#', $this->guard(fn(array $args) => $this->workflow((int)$args['id'])));
+        $router->add('PATCH', '#^/api/workflows/(?P<id>\d+)$#', $this->guard(fn(array $args) => $this->updateWorkflow((int)$args['id'])));
+        $router->add('POST', '#^/api/workflows/(?P<id>\d+)/delete$#', $this->guard(fn(array $args) => $this->deleteWorkflow((int)$args['id'])));
+        $router->add('POST', '#^/api/workflows/(?P<id>\d+)/run$#', $this->guard(fn(array $args) => $this->runWorkflow((int)$args['id'])));
+        $router->add('POST', '#^/api/workflows/runs/(?P<id>\d+)/approve$#', $this->guard(fn(array $args) => $this->approveWorkflowRun((int)$args['id'])));
         $router->add('GET', '#^/api/research$#', $this->guard(fn() => $this->researchMissions()));
         $router->add('GET', '#^/api/research/board$#', $this->guard(fn() => $this->researchBoard()));
         $router->add('POST', '#^/api/research/ask$#', $this->guard(fn() => $this->researchAsk()));
@@ -898,6 +905,98 @@ class Api
             return;
         }
         $this->json(['ok' => true, 'removed' => $this->db->deleteFinishedTasks($projectId)]);
+    }
+
+    private function workflows(): void
+    {
+        $projectId = (int)($_GET['project_id'] ?? 0);
+        $rows = [];
+        foreach ($this->db->workflows($projectId > 0 ? $projectId : null) as $row) {
+            $full = $this->db->workflow((int)$row['id']);
+            if ($full) {
+                $rows[] = $full;
+            }
+        }
+        $this->json(['workflows' => $rows]);
+    }
+
+    private function workflow(int $id): void
+    {
+        $workflow = $this->db->workflow($id);
+        if (!$workflow) {
+            $this->json(['error' => 'Workflow not found.'], 404);
+            return;
+        }
+        $this->json(['workflow' => $workflow]);
+    }
+
+    private function createWorkflow(): void
+    {
+        $body = $this->input();
+        $projectId = (int)($body['project_id'] ?? 0);
+        if (!$this->db->project($projectId)) {
+            $this->json(['error' => 'Project not found.'], 404);
+            return;
+        }
+        try {
+            $workflow = (new Workflow($this->db))->create($projectId, $body);
+        } catch (InvalidArgumentException $e) {
+            $this->json(['error' => $e->getMessage()], 422);
+            return;
+        }
+        $this->json(['workflow' => $workflow], 201);
+    }
+
+    private function updateWorkflow(int $id): void
+    {
+        if (!$this->db->workflow($id)) {
+            $this->json(['error' => 'Workflow not found.'], 404);
+            return;
+        }
+        try {
+            $workflow = (new Workflow($this->db))->update($id, $this->input());
+        } catch (InvalidArgumentException $e) {
+            $this->json(['error' => $e->getMessage()], 422);
+            return;
+        }
+        $this->json(['workflow' => $workflow]);
+    }
+
+    private function deleteWorkflow(int $id): void
+    {
+        if (!$this->db->workflow($id)) {
+            $this->json(['error' => 'Workflow not found.'], 404);
+            return;
+        }
+        $this->db->deleteWorkflow($id);
+        $this->json(['ok' => true]);
+    }
+
+    private function runWorkflow(int $id): void
+    {
+        $workflow = $this->db->workflow($id);
+        if (!$workflow) {
+            $this->json(['error' => 'Workflow not found.'], 404);
+            return;
+        }
+        $runner = new WorkflowRunner($this->db);
+        if ($runner->slotTaken()) {
+            $this->json(['error' => 'A workflow is already running.'], 409);
+            return;
+        }
+        $runner->launch($workflow);
+        $this->json(['ok' => true, 'workflow' => $this->db->workflow($id)]);
+    }
+
+    private function approveWorkflowRun(int $id): void
+    {
+        try {
+            $run = (new WorkflowRunner($this->db))->approve($id);
+        } catch (InvalidArgumentException $e) {
+            $this->json(['error' => $e->getMessage()], 422);
+            return;
+        }
+        $this->json(['run' => $run]);
     }
 
     private function createSubtask(int $taskId): void

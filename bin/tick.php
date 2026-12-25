@@ -42,9 +42,14 @@ try {
             $tickProjects[$projectId] = true;
         }
     }
-    $work = $dueJobs !== [] || $seenTasks > 0;
+    $seenWorkflows = 0;
+    foreach ($db->dueWorkflows() as $workflow) {
+        $seenWorkflows++;
+        $tickProjects[(int)$workflow['project_id']] = true;
+    }
+    $work = $dueJobs !== [] || $seenTasks > 0 || $seenWorkflows > 0;
     if ($work) {
-        $started = 'Tick started · ' . count($dueJobs) . ' stale jobs · ' . $seenTasks . ' due tasks';
+        $started = 'Tick started · ' . count($dueJobs) . ' stale jobs · ' . $seenTasks . ' due tasks · ' . $seenWorkflows . ' due workflows';
         $db->loopWrite(null, null, 'heartbeat', 'process', $started);
         foreach (array_keys($tickProjects) as $projectId) {
             $db->loopWrite(null, $projectId, 'heartbeat', 'process', $started);
@@ -52,6 +57,7 @@ try {
     }
     $heartbeat = new Heartbeat($db);
     $heartbeat->beat();
+    $db->recoverStaleWorkflowRuns();
     $heartbeat->resumeResearch();
     foreach ($heartbeat->tasksToRun() as $task) {
         if (!$task['project_id']) {
@@ -69,6 +75,12 @@ try {
         }
         $heartbeat->launchTask($task);
         break;
+    }
+    if (!$heartbeat->taskSlotTaken() && !(new WorkflowRunner($db))->slotTaken()) {
+        foreach ($db->dueWorkflows() as $workflow) {
+            (new WorkflowRunner($db))->launch($workflow);
+            break;
+        }
     }
     if ($work) {
         $db->loopWrite(null, null, 'heartbeat', 'process', 'Tick finished');

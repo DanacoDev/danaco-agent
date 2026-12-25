@@ -4,14 +4,14 @@ class SkillEngine
 {
     public const BUILTIN = [
         'filesystem', 'read_image', 'read_pdf', 'screenshot', 'create_pdf',
-        'wiki_memory', 'list_vault', 'read_vault', 'restore_file', 'tasklist', 'delegate',
+        'wiki_memory', 'list_vault', 'read_vault', 'restore_file', 'tasklist', 'delegate', 'workflow',
         'web_search', 'fetch_url', 'browse_url', 'run_command', 'run_python', 'send_email',
         'ftp', 'mcp', 'remember', 'write_skill', 'test_skill', 'yahoo_finance',
     ];
 
     public const SYSTEM = [
         'filesystem', 'read_image', 'read_pdf', 'screenshot', 'create_pdf',
-        'wiki_memory', 'list_vault', 'read_vault', 'restore_file', 'tasklist', 'delegate',
+        'wiki_memory', 'list_vault', 'read_vault', 'restore_file', 'tasklist', 'delegate', 'workflow',
         'web_search', 'fetch_url', 'browse_url', 'run_command', 'run_python', 'send_email',
         'ftp', 'mcp', 'remember', 'write_skill', 'test_skill', 'sqlite_helper', 'save_note',
         'code_verifier', 'research_loop', 'download_large',
@@ -590,6 +590,9 @@ class SkillEngine
         }
         if ($name === 'create_task' || $name === 'list_tasks' || $name === 'kanban' || $name === 'task_breakdown') {
             return 'tasklist';
+        }
+        if ($name === 'workflows') {
+            return 'workflow';
         }
         if (in_array($name, ['wiki_search', 'wiki_read', 'wiki_write', 'wiki_reindex'], true)) {
             return 'wiki_memory';

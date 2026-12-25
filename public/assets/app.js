@@ -173,6 +173,7 @@
             { id: 'chat', label: 'Chat', icon: 'i-chat' },
             { id: 'tasks', label: 'Tasks', icon: 'i-tasks' },
             { id: 'research', label: 'Research', icon: 'i-research' },
+            { id: 'workflows', label: 'Workflows', icon: 'i-workflow' },
             { id: 'workspace', label: 'Files', icon: 'i-workspace' },
             { id: 'agents', label: 'Activity', icon: 'i-agents' },
             { id: 'skills', label: 'Skills', icon: 'i-skills' },
@@ -207,6 +208,18 @@
           researchAskError: '',
           researchPanning: null,
           researchPoll: 0,
+          workflows: [],
+          workflow: null,
+          workflowError: '',
+          workflowBusy: false,
+          workflowSelected: '',
+          workflowHistoryOpen: false,
+          wfNodeTypes: ['agent', 'skill', 'mcp', 'condition', 'merge', 'human', 'end'],
+          wfAddFrom: '',
+          wfAddCond: '',
+          wfDrag: null,
+          wfConnect: null,
+          wfPointer: { x: 0, y: 0 },
           messages: [],
           context: { used: 0, total: 0 },
           compressing: false,
@@ -809,6 +822,7 @@
           }
           if (this.tab === 'tasks') await this.reloadTasks();
           if (this.tab === 'research') await this.loadResearch();
+          if (this.tab === 'workflows') await this.loadWorkflows();
           if (this.tab === 'workspace') await this.loadTree();
           if (this.tab === 'agents') {
             await this.refreshLogs();
@@ -2837,23 +2851,8 @@
             }
           }
         },
-        repeatLabel(value) {
-          return ({
-            '5min': 'every 5 min',
-            '15min': 'every 15 min',
-            '30min': 'every 30 min',
-            hourly: 'hourly',
-            daily: 'daily',
-            weekly: 'weekly',
-            monthly: 'monthly'
-          })[value] || 'run once';
-        },
-        taskRepeats(task) {
-          return !!(task.recurrence_interval && task.recurrence_interval !== 'none');
-        },
         taskStatus(task) {
           if (task.status === 'archived') return 'archived';
-          if (this.taskRepeats(task)) return 'in_progress';
           if (task.status === 'done' || task.status === 'review') return 'done';
           return 'in_progress';
         },
@@ -2970,12 +2969,7 @@
           if (Number(task.held) === 1 && !String(task.schedule_time || '').trim()) return '';
           const when = String(task.schedule_time || '').trim();
           let at = when ? Date.parse(when.replace(' ', 'T')) : NaN;
-          if (this.taskRepeats(task)) {
-            if (Number.isNaN(at) || at <= Date.now()) {
-              if (!Number.isNaN(at) && this.repeatMissed(task, at)) at = this.nextRepeatAt(task, at);
-              else return 'Now';
-            }
-          } else if (Number.isNaN(at) || at <= Date.now()) {
+          if (Number.isNaN(at) || at <= Date.now()) {
             return '';
           }
           if (Number.isNaN(at)) return '';
@@ -2996,38 +2990,6 @@
           if (day === 1) return 'Tomorrow ' + clock;
           if (day < 7) return weekdays[date.getDay()] + ' ' + clock;
           return months[date.getMonth()] + ' ' + date.getDate() + ' ' + clock;
-        },
-        repeatMissed(task, at) {
-          if (Number.isNaN(at) || at > Date.now()) return false;
-          const interval = String(task.recurrence_interval || '');
-          const seconds = { '5min': 300, '15min': 900, '30min': 1800, hourly: 3600, daily: 86400, weekly: 604800 };
-          if (seconds[interval]) return Date.now() >= at + seconds[interval] * 1000;
-          if (interval !== 'monthly') return false;
-          const next = new Date(at);
-          next.setMonth(next.getMonth() + 1);
-          return Date.now() >= next.getTime();
-        },
-        nextRepeatAt(task, from) {
-          const interval = String(task.recurrence_interval || '');
-          const seconds = { '5min': 300, '15min': 900, '30min': 1800, hourly: 3600, daily: 86400, weekly: 604800 };
-          const now = Date.now();
-          let base = Number.isNaN(from) ? now : from;
-          if (seconds[interval]) {
-            const step = seconds[interval] * 1000;
-            if (base <= now) base += Math.ceil((now - base + 1000) / step) * step;
-            return base;
-          }
-          if (interval !== 'monthly') return NaN;
-          let cursor = new Date(base);
-          let guard = 0;
-          do {
-            const next = new Date(cursor.getTime());
-            next.setMonth(next.getMonth() + 1);
-            if (next.getTime() <= cursor.getTime()) return NaN;
-            cursor = next;
-            guard += 1;
-          } while (cursor.getTime() <= now && guard < 240);
-          return cursor.getTime() > now ? cursor.getTime() : NaN;
         },
         taskStatusIndex() {
           const order = ['', 'pending', 'active', 'scheduled', 'finished'];
@@ -3273,7 +3235,7 @@
           this.openTask = null;
           this.addingTask = true;
           this.taskError = '';
-          this.taskEdit = { title: '', when: 'never', schedule_time: '', recurrence_interval: 'none' };
+          this.taskEdit = { title: '', when: 'never', schedule_time: '' };
           this.newSteps = [];
           this.newStepTitle = '';
           this.newStepDetail = '';
@@ -3335,8 +3297,7 @@
             project_id: projectId,
             title: title,
             status: 'in_progress',
-            schedule_time: never ? 'never' : (stamp || null),
-            recurrence_interval: this.taskEdit.recurrence_interval || 'none'
+            schedule_time: never ? 'never' : (stamp || null)
           };
           if (this.newSteps.length) {
             body.steps = this.newSteps.map((step) => ({
@@ -3371,8 +3332,7 @@
           this.taskEdit = {
             title: this.flatTitle(task.title),
             when: heldOff ? 'never' : 'at',
-            schedule_time: stamp || (heldOff ? '' : this.taskSoonStamp()),
-            recurrence_interval: task.recurrence_interval || 'none'
+            schedule_time: stamp || (heldOff ? '' : this.taskSoonStamp())
           };
         },
         onTaskWhen() {
@@ -3405,8 +3365,7 @@
           }
           const body = {
             title: this.flatTitle(this.taskEdit.title),
-            schedule_time: never ? 'never' : (stamp || null),
-            recurrence_interval: this.taskEdit.recurrence_interval
+            schedule_time: never ? 'never' : (stamp || null)
           };
           this.taskReloadGen = (this.taskReloadGen || 0) + 1;
           try {
@@ -4604,6 +4563,326 @@
             this.selectHold = false;
           }, 400);
         },
+        workflowTriggerLabel(item) {
+          if (!item) return 'manual';
+          if (item.trigger_kind === 'schedule') return item.trigger_interval || 'schedule';
+          return 'manual';
+        },
+        workflowLastRunLabel(item) {
+          const run = item && (item.last_run || (item.runs && item.runs[0]));
+          if (!run) return 'No runs yet';
+          return 'Last run · ' + run.status;
+        },
+        workflowNode() {
+          if (!this.workflow || !this.workflowSelected) return null;
+          return (this.workflow.nodes || []).find((node) => node.node_key === this.workflowSelected) || null;
+        },
+        workflowWaitRun() {
+          const run = this.workflow && this.workflow.last_run;
+          return run && run.status === 'waiting' ? run : null;
+        },
+        wfNodeMark(node) {
+          const marks = { trigger: '▶', agent: 'A', skill: 'S', mcp: 'M', condition: '?', merge: '⋃', human: 'H', end: '■' };
+          return marks[node.type] || '•';
+        },
+        wfCanvasSize() {
+          let w = 960;
+          let h = 520;
+          ((this.workflow && this.workflow.nodes) || []).forEach((node) => {
+            w = Math.max(w, Number(node.pos_x) + 220);
+            h = Math.max(h, Number(node.pos_y) + 160);
+          });
+          return { w: w, h: h };
+        },
+        wfNodeByKey(key) {
+          return ((this.workflow && this.workflow.nodes) || []).find((node) => node.node_key === key) || null;
+        },
+        wfEdgePath(edge) {
+          const from = this.wfNodeByKey(edge.from_key);
+          const to = this.wfNodeByKey(edge.to_key);
+          if (!from || !to) return '';
+          const x1 = Number(from.pos_x) + 148;
+          const y1 = Number(from.pos_y) + 36;
+          const x2 = Number(to.pos_x);
+          const y2 = Number(to.pos_y) + 36;
+          const dx = Math.max(40, Math.abs(x2 - x1) / 2);
+          return 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
+        },
+        wfConnectPath() {
+          if (!this.wfConnect) return '';
+          const from = this.wfNodeByKey(this.wfConnect.from);
+          if (!from) return '';
+          const x1 = Number(from.pos_x) + 148;
+          const y1 = Number(from.pos_y) + 36;
+          const x2 = this.wfPointer.x;
+          const y2 = this.wfPointer.y;
+          const dx = Math.max(40, Math.abs(x2 - x1) / 2);
+          return 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
+        },
+        wfRunNode(key) {
+          const run = this.workflow && this.workflow.last_run;
+          if (!run || !run.nodes) return null;
+          return run.nodes.find((node) => node.node_key === key) || null;
+        },
+        wfNodeClass(node) {
+          const row = this.wfRunNode(node.node_key);
+          return row ? 'run-' + row.status : '';
+        },
+        wfNodeResult(key) {
+          const row = this.wfRunNode(key);
+          return row && row.result ? row.result : '';
+        },
+        wfEdgeTaken(edge) {
+          const from = this.wfRunNode(edge.from_key);
+          const to = this.wfRunNode(edge.to_key);
+          if (!from || !to || to.status === 'skipped') return false;
+          if (edge.condition && from.chosen_edge && edge.condition !== from.chosen_edge) return false;
+          return from.status === 'done' && (to.status === 'done' || to.status === 'waiting' || to.status === 'failed');
+        },
+        wfEdgeSkipped(edge) {
+          const to = this.wfRunNode(edge.to_key);
+          return !!(to && to.status === 'skipped');
+        },
+        wfAddMenuStyle() {
+          const node = this.wfNodeByKey(this.wfAddFrom);
+          if (!node) return {};
+          return { left: (Number(node.pos_x) + 160) + 'px', top: (Number(node.pos_y) + 70) + 'px' };
+        },
+        canvasPoint(event) {
+          const canvas = this.$refs.wfCanvas;
+          if (!canvas) return { x: 0, y: 0 };
+          const box = canvas.getBoundingClientRect();
+          return { x: event.clientX - box.left + canvas.scrollLeft, y: event.clientY - box.top + canvas.scrollTop };
+        },
+        ensureNodeConfig(node) {
+          if (!node.config || typeof node.config !== 'object') node.config = {};
+          if (node.type === 'agent' && !node.config.agent) node.config.agent = 'researcher';
+          if (node.type === 'condition' && !node.config.op) node.config.op = 'not_empty';
+          return node;
+        },
+        async loadWorkflows(quiet) {
+          this.workflowError = quiet ? this.workflowError : '';
+          if (!this.projectId) {
+            this.workflows = [];
+            this.workflow = null;
+            return;
+          }
+          try {
+            const data = await this.api('/api/workflows?project_id=' + this.projectId);
+            this.workflows = data.workflows || [];
+            if (this.workflow) {
+              const fresh = this.workflows.find((item) => item.id === this.workflow.id);
+              if (fresh && !this.wfDrag && !this.wfConnect) {
+                this.workflow = fresh;
+                (this.workflow.nodes || []).forEach((node) => this.ensureNodeConfig(node));
+              } else if (!fresh) {
+                this.workflow = null;
+                this.workflowSelected = '';
+              }
+            }
+          } catch (error) {
+            if (!quiet) this.workflowError = error.message;
+          }
+        },
+        async openWorkflow(id) {
+          this.workflowError = '';
+          this.wfAddFrom = '';
+          try {
+            const data = await this.api('/api/workflows/' + id);
+            this.workflow = data.workflow;
+            (this.workflow.nodes || []).forEach((node) => this.ensureNodeConfig(node));
+            this.workflowSelected = (this.workflow.nodes[0] && this.workflow.nodes[0].node_key) || '';
+          } catch (error) {
+            this.workflowError = error.message;
+          }
+        },
+        async newWorkflow() {
+          if (!this.projectId) return;
+          this.workflowBusy = true;
+          this.workflowError = '';
+          try {
+            const data = await this.api('/api/workflows', {
+              method: 'POST',
+              body: { project_id: this.projectId, title: 'New workflow', description: '', trigger_kind: 'manual' }
+            });
+            await this.loadWorkflows();
+            await this.openWorkflow(data.workflow.id);
+          } catch (error) {
+            this.workflowError = error.message;
+          } finally {
+            this.workflowBusy = false;
+          }
+        },
+        workflowPayload() {
+          const nodes = (this.workflow.nodes || []).map((node) => {
+            if (node.type !== 'trigger') return node;
+            return Object.assign({}, node, {
+              title: this.workflow.trigger_kind === 'schedule' ? 'Schedule' : 'Manual start',
+              config: {
+                kind: this.workflow.trigger_kind,
+                trigger_kind: this.workflow.trigger_kind,
+                interval: this.workflow.trigger_interval,
+                trigger_interval: this.workflow.trigger_interval,
+                schedule_time: this.workflow.schedule_time
+              }
+            });
+          });
+          return {
+            title: this.workflow.title,
+            description: this.workflow.description,
+            active: this.workflow.active ? 1 : 0,
+            trigger_kind: this.workflow.trigger_kind,
+            trigger_interval: this.workflow.trigger_interval,
+            schedule_time: this.workflow.schedule_time,
+            nodes: nodes,
+            edges: this.workflow.edges
+          };
+        },
+        onWorkflowTriggerChange() {
+          if (this.workflow && this.workflow.trigger_kind === 'schedule' && (!this.workflow.trigger_interval || this.workflow.trigger_interval === 'none')) {
+            this.workflow.trigger_interval = 'daily';
+          }
+          this.saveOpenWorkflow();
+        },
+        async saveOpenWorkflow() {
+          if (!this.workflow) return;
+          this.workflowError = '';
+          try {
+            const data = await this.api('/api/workflows/' + this.workflow.id, { method: 'PATCH', body: this.workflowPayload() });
+            this.workflow = data.workflow;
+            (this.workflow.nodes || []).forEach((node) => this.ensureNodeConfig(node));
+            await this.loadWorkflows(true);
+          } catch (error) {
+            this.workflowError = error.message;
+          }
+        },
+        async setWorkflowActive(active) {
+          if (!this.workflow) return;
+          this.workflow.active = active ? 1 : 0;
+          await this.saveOpenWorkflow();
+        },
+        async deleteOpenWorkflow() {
+          if (!this.workflow) return;
+          this.workflowBusy = true;
+          try {
+            await this.api('/api/workflows/' + this.workflow.id + '/delete', { method: 'POST', body: {} });
+            this.workflow = null;
+            this.workflowSelected = '';
+            await this.loadWorkflows();
+          } catch (error) {
+            this.workflowError = error.message;
+          } finally {
+            this.workflowBusy = false;
+          }
+        },
+        async runOpenWorkflow() {
+          if (!this.workflow) return;
+          this.workflowBusy = true;
+          this.workflowError = '';
+          try {
+            await this.saveOpenWorkflow();
+            await this.api('/api/workflows/' + this.workflow.id + '/run', { method: 'POST', body: {} });
+            await this.openWorkflow(this.workflow.id);
+          } catch (error) {
+            this.workflowError = error.message;
+          } finally {
+            this.workflowBusy = false;
+          }
+        },
+        async approveOpenWorkflow() {
+          const run = this.workflowWaitRun();
+          if (!run) return;
+          this.workflowBusy = true;
+          try {
+            await this.api('/api/workflows/runs/' + run.id + '/approve', { method: 'POST', body: {} });
+            await this.openWorkflow(this.workflow.id);
+          } catch (error) {
+            this.workflowError = error.message;
+          } finally {
+            this.workflowBusy = false;
+          }
+        },
+        selectWorkflowNode(key) {
+          this.workflowSelected = key;
+          this.wfAddFrom = '';
+        },
+        openWfAdd(fromKey, condition) {
+          this.wfAddFrom = fromKey;
+          this.wfAddCond = condition || '';
+        },
+        nextNodeKey(type) {
+          let n = 1;
+          const used = {};
+          (this.workflow.nodes || []).forEach((node) => { used[node.node_key] = true; });
+          while (used[type + n]) n += 1;
+          return type + n;
+        },
+        async addWorkflowNode(type) {
+          if (!this.workflow || !this.wfAddFrom) return;
+          const from = this.wfNodeByKey(this.wfAddFrom);
+          const key = this.nextNodeKey(type);
+          const node = this.ensureNodeConfig({
+            node_key: key,
+            type: type,
+            title: type === 'end' ? 'End' : type.charAt(0).toUpperCase() + type.slice(1),
+            config: {},
+            pos_x: from ? Number(from.pos_x) + 220 : 300,
+            pos_y: from ? Number(from.pos_y) + (this.wfAddCond === 'no' ? 120 : this.wfAddCond === 'yes' ? -40 : 0) : 160
+          });
+          this.workflow.nodes.push(node);
+          this.workflow.edges.push({ from_key: this.wfAddFrom, to_key: key, condition: this.wfAddCond });
+          this.workflowSelected = key;
+          this.wfAddFrom = '';
+          this.wfAddCond = '';
+          await this.saveOpenWorkflow();
+        },
+        async removeWorkflowNode(key) {
+          if (!this.workflow || key === 'trigger') return;
+          this.workflow.nodes = this.workflow.nodes.filter((node) => node.node_key !== key);
+          this.workflow.edges = this.workflow.edges.filter((edge) => edge.from_key !== key && edge.to_key !== key);
+          this.workflowSelected = '';
+          await this.saveOpenWorkflow();
+        },
+        onWfNodeDown(node, event) {
+          if (event.button !== 0) return;
+          if (event.target.closest('.wf-handle, .wf-plus, .wf-add-menu')) return;
+          const point = this.canvasPoint(event);
+          this.wfDrag = { key: node.node_key, dx: point.x - Number(node.pos_x), dy: point.y - Number(node.pos_y) };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        },
+        startWfConnect(node, condition, event) {
+          event.preventDefault();
+          this.wfConnect = { from: node.node_key, condition: condition || '' };
+          this.wfPointer = this.canvasPoint(event);
+        },
+        onWfPointerMove(event) {
+          const point = this.canvasPoint(event);
+          this.wfPointer = point;
+          if (this.wfDrag) {
+            const node = this.wfNodeByKey(this.wfDrag.key);
+            if (!node) return;
+            node.pos_x = Math.max(16, point.x - this.wfDrag.dx);
+            node.pos_y = Math.max(16, point.y - this.wfDrag.dy);
+          }
+        },
+        async onWfPointerUp(event) {
+          if (this.wfConnect) {
+            const point = this.canvasPoint(event);
+            const hit = (this.workflow.nodes || []).find((node) => {
+              return point.x >= node.pos_x && point.x <= node.pos_x + 148 && point.y >= node.pos_y && point.y <= node.pos_y + 78;
+            });
+            if (hit && hit.node_key !== this.wfConnect.from) {
+              const exists = this.workflow.edges.some((edge) => edge.from_key === this.wfConnect.from && edge.to_key === hit.node_key && edge.condition === this.wfConnect.condition);
+              if (!exists) this.workflow.edges.push({ from_key: this.wfConnect.from, to_key: hit.node_key, condition: this.wfConnect.condition });
+              await this.saveOpenWorkflow();
+            }
+            this.wfConnect = null;
+          }
+          if (this.wfDrag) {
+            this.wfDrag = null;
+            await this.saveOpenWorkflow();
+          }
+        },
         startPoll() {
           this.stopPoll();
           this.pollTimer = setInterval(() => {
@@ -4616,6 +4895,7 @@
             if (!document.hidden) {
               this.refreshModelLoad(true).then(() => this.maybeSendProjectOpener()).catch(function () {});
               if (this.tab === 'tasks') this.reloadTasks();
+              if (this.tab === 'workflows') this.loadWorkflows(true).catch(function () {});
               if (this.tab === 'research' && this.researchBoard && (this.researchBoard.active || this.researchBoard.running)) {
                 this.researchPoll += 1;
                 if (this.researchPoll >= 3) {

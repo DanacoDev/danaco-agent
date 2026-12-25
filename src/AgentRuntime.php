@@ -1230,7 +1230,7 @@ class AgentRuntime
                     $humanSteer = $scheduled
                         ? 'If the open step is assigned to human, stop. Do not cross it off. Do not ask the user. '
                         : 'If that step is assigned to human, show the user the file and wait until they say it is OK. Do not cross it off before that. Do not delegate it. ';
-                    $messages[] = ['role' => 'user', 'content' => 'The delegated job just finished. List the task list and read the result. If the id you passed is not in that list, the task was never created and nothing was done. Do not tell the user it is finished. An empty delegate result is not a finished piece. Create the task, list the tasks, and read the id. If the list says scheduled, do not delegate. The scheduler starts it. If the task is done, do not delegate it again. If a step is still open, delegate only that step. ' . $humanSteer . 'Do not start a finished step over. If the result says the task is not done, do not tell the user the task is finished. Do not set a task to done yourself. A run-once task becomes done when every step is crossed off. Leave a repeating task in progress. Do not archive it. A subagent reports the result and crosses off the step that just finished. Do this even if you have no recollection of any tasks in this chat. A cleared or compressed context still has tasks. Do not explain these steps in place of listing the tasks.'];
+                    $messages[] = ['role' => 'user', 'content' => 'The delegated job just finished. List the task list and read the result. If the id you passed is not in that list, the task was never created and nothing was done. Do not tell the user it is finished. An empty delegate result is not a finished piece. Create the task, list the tasks, and read the id. If the list says scheduled, do not delegate. The scheduler starts it. If the task is done, do not delegate it again. If a step is still open, delegate only that step. ' . $humanSteer . 'Do not start a finished step over. If the result says the task is not done, do not tell the user the task is finished. Do not set a task to done yourself. A task becomes done when every step is crossed off. Do not archive it. A subagent reports the result and crosses off the step that just finished. Do this even if you have no recollection of any tasks in this chat. A cleared or compressed context still has tasks. Do not explain these steps in place of listing the tasks.'];
                 }
             }
             if ($sameSteer) {
@@ -1431,7 +1431,7 @@ class AgentRuntime
     {
         return [
             'delegate', 'filesystem', 'list_files', 'read_file', 'read_image', 'read_pdf', 'screenshot', 'write_file', 'delete_file', 'move_file',
-            'create_pdf', 'run_command', 'run_python', 'py_install', 'tasklist', 'kanban', 'wiki_memory', 'wiki_search', 'wiki_read', 'wiki_write',
+            'create_pdf', 'run_command', 'run_python', 'py_install', 'tasklist', 'kanban', 'workflow', 'wiki_memory', 'wiki_search', 'wiki_read', 'wiki_write',
             'wiki_reindex', 'list_vault', 'read_vault', 'restore_file', 'write_skill', 'test_skill', 'remember', 'send_email',
             'web_search', 'fetch_url', 'browse_url', 'yahoo_finance', 'arxiv', 'ftp', 'mcp', 'download_large', 'task_breakdown',
             'research_loop', 'sqlite_helper', 'code_verifier', 'humanizer', 'grammar_check', 'write_article', 'make_graphic', 'save_note',

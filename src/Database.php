@@ -147,8 +147,8 @@ SQL);
             $this->setSetting('task_status_v2', '1');
         }
         $this->pdo->exec("UPDATE tasks SET status = 'in_progress' WHERE schedule_time IS NOT NULL AND status IN ('todo', 'backlog')");
-        $this->pdo->exec("UPDATE tasks SET status = 'in_progress' WHERE recurrence_interval IS NOT NULL AND recurrence_interval NOT IN ('', 'none') AND status IN ('todo', 'backlog', 'review', 'done', 'archived')");
         $this->pdo->exec("UPDATE tasks SET status = 'in_progress', held = 1 WHERE status IN ('todo', 'backlog')");
+        $this->pdo->exec("UPDATE tasks SET held = 1, schedule_time = NULL, status = 'in_progress', recurrence_interval = 'none' WHERE recurrence_interval IS NOT NULL AND recurrence_interval NOT IN ('', 'none')");
         $this->pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS subtasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -205,6 +205,62 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_due ON jobs(status, updated_at);
+SQL);
+        $this->pdo->exec(<<<'SQL'
+CREATE TABLE IF NOT EXISTS workflows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    trigger_kind TEXT NOT NULL DEFAULT 'manual',
+    trigger_interval TEXT NOT NULL DEFAULT 'none',
+    schedule_time DATETIME NULL,
+    next_run DATETIME NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_workflows_project ON workflows(project_id, id);
+CREATE TABLE IF NOT EXISTS workflow_nodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id INTEGER NOT NULL,
+    node_key TEXT NOT NULL,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    config TEXT NOT NULL DEFAULT '{}',
+    pos_x REAL NOT NULL DEFAULT 0,
+    pos_y REAL NOT NULL DEFAULT 0,
+    FOREIGN KEY(workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_nodes_key ON workflow_nodes(workflow_id, node_key);
+CREATE TABLE IF NOT EXISTS workflow_edges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id INTEGER NOT NULL,
+    from_key TEXT NOT NULL,
+    to_key TEXT NOT NULL,
+    condition TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY(workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id INTEGER NOT NULL,
+    project_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    result TEXT NOT NULL DEFAULT '',
+    started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    finished_at DATETIME NULL,
+    FOREIGN KEY(workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS workflow_run_nodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL,
+    node_key TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    result TEXT NOT NULL DEFAULT '',
+    chosen_edge TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY(run_id) REFERENCES workflow_runs(id) ON DELETE CASCADE
+);
 SQL);
         $this->pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS loop_logs (
@@ -558,6 +614,7 @@ SQL);
             return null;
         }
         $this->pdo->prepare('DELETE FROM jobs WHERE project_id = ?')->execute([$id]);
+        $this->pdo->prepare('DELETE FROM workflows WHERE project_id = ?')->execute([$id]);
         $this->pdo->prepare('DELETE FROM projects WHERE id = ?')->execute([$id]);
         return $existing;
     }
@@ -584,8 +641,6 @@ SQL);
         if ($status === 'archived') {
             return $task;
         }
-        $recurrence = strtolower(trim((string)($task['recurrence_interval'] ?? 'none')));
-        $repeats = $recurrence !== '' && $recurrence !== 'none';
         $subs = is_array($task['subtasks'] ?? null) ? $task['subtasks'] : [];
         $allDone = $subs !== [];
         foreach ($subs as $sub) {
@@ -594,8 +649,8 @@ SQL);
                 break;
             }
         }
-        if ($repeats || !$allDone) {
-            $want = ($repeats || $status === 'done') ? 'in_progress' : $status;
+        if (!$allDone) {
+            $want = $status === 'done' ? 'in_progress' : $status;
         } else {
             $want = 'done';
         }
@@ -637,7 +692,7 @@ SQL);
             $fields['status'] ?? 'todo',
             $fields['assigned_agent'] ?? 'orchestrator',
             $fields['schedule_time'] ?? null,
-            $fields['recurrence_interval'] ?? 'none',
+            'none',
             $position,
         ]);
         return $this->task((int)$this->pdo->lastInsertId());
@@ -822,6 +877,251 @@ SQL);
         return $stmt->rowCount();
     }
 
+    public function workflows(?int $projectId = null): array
+    {
+        if ($projectId) {
+            $stmt = $this->pdo->prepare('SELECT * FROM workflows WHERE project_id = ? ORDER BY id DESC');
+            $stmt->execute([$projectId]);
+            $rows = $stmt->fetchAll();
+        } else {
+            $rows = $this->pdo->query('SELECT * FROM workflows ORDER BY id DESC')->fetchAll();
+        }
+        return array_map([$this, 'castWorkflow'], $rows);
+    }
+
+    public function workflow(int $id): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM workflows WHERE id = ?');
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return null;
+        }
+        $workflow = $this->castWorkflow($row);
+        $workflow['nodes'] = $this->workflowNodes($id);
+        $workflow['edges'] = $this->workflowEdges($id);
+        $workflow['runs'] = $this->workflowRuns($id, 8);
+        $workflow['last_run'] = $workflow['runs'][0] ?? null;
+        return $workflow;
+    }
+
+    public function insertWorkflow(array $fields): array
+    {
+        $stmt = $this->pdo->prepare('INSERT INTO workflows (project_id, title, description, active, trigger_kind, trigger_interval, schedule_time, next_run) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+        $stmt->execute([
+            $fields['project_id'],
+            $fields['title'],
+            $fields['description'] ?? '',
+            (int)($fields['active'] ?? 1),
+            $fields['trigger_kind'] ?? 'manual',
+            $fields['trigger_interval'] ?? 'none',
+            $fields['schedule_time'] ?? null,
+            $fields['next_run'] ?? null,
+        ]);
+        return $this->workflow((int)$this->pdo->lastInsertId());
+    }
+
+    public function updateWorkflow(int $id, array $fields): ?array
+    {
+        $allowed = ['title', 'description', 'active', 'trigger_kind', 'trigger_interval', 'schedule_time', 'next_run', 'project_id'];
+        $sets = ['updated_at = CURRENT_TIMESTAMP'];
+        $values = [];
+        foreach ($allowed as $key) {
+            if (!array_key_exists($key, $fields)) {
+                continue;
+            }
+            $sets[] = $key . ' = ?';
+            $values[] = $fields[$key];
+        }
+        $values[] = $id;
+        $this->pdo->prepare('UPDATE workflows SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($values);
+        return $this->workflow($id);
+    }
+
+    public function deleteWorkflow(int $id): void
+    {
+        $this->pdo->prepare('DELETE FROM workflows WHERE id = ?')->execute([$id]);
+    }
+
+    public function saveWorkflowGraph(int $workflowId, array $nodes, array $edges): void
+    {
+        $this->pdo->prepare('DELETE FROM workflow_edges WHERE workflow_id = ?')->execute([$workflowId]);
+        $this->pdo->prepare('DELETE FROM workflow_nodes WHERE workflow_id = ?')->execute([$workflowId]);
+        $node = $this->pdo->prepare('INSERT INTO workflow_nodes (workflow_id, node_key, type, title, config, pos_x, pos_y) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        foreach ($nodes as $row) {
+            $config = $row['config'] ?? [];
+            $node->execute([
+                $workflowId,
+                $row['node_key'],
+                $row['type'],
+                $row['title'],
+                is_string($config) ? $config : (json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}'),
+                (float)($row['pos_x'] ?? 0),
+                (float)($row['pos_y'] ?? 0),
+            ]);
+        }
+        $edge = $this->pdo->prepare('INSERT INTO workflow_edges (workflow_id, from_key, to_key, condition) VALUES (?, ?, ?, ?)');
+        foreach ($edges as $row) {
+            $edge->execute([
+                $workflowId,
+                $row['from_key'],
+                $row['to_key'],
+                (string)($row['condition'] ?? ''),
+            ]);
+        }
+    }
+
+    public function workflowNodes(int $workflowId): array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM workflow_nodes WHERE workflow_id = ? ORDER BY id');
+        $stmt->execute([$workflowId]);
+        $rows = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $config = json_decode((string)($row['config'] ?? '{}'), true);
+            $rows[] = [
+                'id' => (int)$row['id'],
+                'node_key' => (string)$row['node_key'],
+                'type' => (string)$row['type'],
+                'title' => (string)$row['title'],
+                'config' => is_array($config) ? $config : [],
+                'pos_x' => (float)$row['pos_x'],
+                'pos_y' => (float)$row['pos_y'],
+            ];
+        }
+        return $rows;
+    }
+
+    public function workflowEdges(int $workflowId): array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM workflow_edges WHERE workflow_id = ? ORDER BY id');
+        $stmt->execute([$workflowId]);
+        $rows = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $rows[] = [
+                'id' => (int)$row['id'],
+                'from_key' => (string)$row['from_key'],
+                'to_key' => (string)$row['to_key'],
+                'condition' => (string)$row['condition'],
+            ];
+        }
+        return $rows;
+    }
+
+    public function workflowRuns(int $workflowId, int $limit = 20): array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM workflow_runs WHERE workflow_id = ? ORDER BY id DESC LIMIT ?');
+        $stmt->bindValue(1, $workflowId, PDO::PARAM_INT);
+        $stmt->bindValue(2, $limit, PDO::PARAM_INT);
+        $stmt->execute();
+        $runs = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $run = $this->castWorkflowRun($row);
+            $full = $this->workflowRun((int)$run['id']);
+            $runs[] = $full ?: $run;
+        }
+        return $runs;
+    }
+
+    public function workflowRun(int $id): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM workflow_runs WHERE id = ?');
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return null;
+        }
+        $run = $this->castWorkflowRun($row);
+        $nodes = $this->pdo->prepare('SELECT * FROM workflow_run_nodes WHERE run_id = ? ORDER BY id');
+        $nodes->execute([$id]);
+        $run['nodes'] = [];
+        foreach ($nodes->fetchAll() as $node) {
+            $run['nodes'][] = [
+                'node_key' => (string)$node['node_key'],
+                'status' => (string)$node['status'],
+                'result' => (string)$node['result'],
+                'chosen_edge' => (string)$node['chosen_edge'],
+            ];
+        }
+        return $run;
+    }
+
+    public function insertWorkflowRun(int $workflowId, int $projectId): array
+    {
+        $stmt = $this->pdo->prepare("INSERT INTO workflow_runs (workflow_id, project_id, status) VALUES (?, ?, 'running')");
+        $stmt->execute([$workflowId, $projectId]);
+        return $this->workflowRun((int)$this->pdo->lastInsertId());
+    }
+
+    public function updateWorkflowRun(int $id, array $fields): ?array
+    {
+        $allowed = ['status', 'result', 'finished_at'];
+        $sets = [];
+        $values = [];
+        foreach ($allowed as $key) {
+            if (!array_key_exists($key, $fields)) {
+                continue;
+            }
+            $sets[] = $key . ' = ?';
+            $values[] = $fields[$key];
+        }
+        if ($sets) {
+            $values[] = $id;
+            $this->pdo->prepare('UPDATE workflow_runs SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($values);
+        }
+        return $this->workflowRun($id);
+    }
+
+    public function saveWorkflowRunNode(int $runId, string $nodeKey, string $status, string $result = '', string $chosen = ''): void
+    {
+        $stmt = $this->pdo->prepare('SELECT id FROM workflow_run_nodes WHERE run_id = ? AND node_key = ?');
+        $stmt->execute([$runId, $nodeKey]);
+        $id = $stmt->fetchColumn();
+        if ($id) {
+            $this->pdo->prepare('UPDATE workflow_run_nodes SET status = ?, result = ?, chosen_edge = ? WHERE id = ?')->execute([$status, $result, $chosen, $id]);
+            return;
+        }
+        $this->pdo->prepare('INSERT INTO workflow_run_nodes (run_id, node_key, status, result, chosen_edge) VALUES (?, ?, ?, ?, ?)')->execute([$runId, $nodeKey, $status, $result, $chosen]);
+    }
+
+    public function dueWorkflows(): array
+    {
+        $stmt = $this->pdo->prepare("SELECT * FROM workflows WHERE active = 1 AND trigger_kind = 'schedule' AND next_run IS NOT NULL AND next_run <= ? AND id NOT IN (SELECT workflow_id FROM workflow_runs WHERE status IN ('running', 'waiting')) ORDER BY next_run");
+        $stmt->execute([date('Y-m-d H:i:s')]);
+        $rows = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $workflow = $this->castWorkflow($row);
+            if ($this->heartbeatPaused((int)$workflow['project_id'])) {
+                continue;
+            }
+            $rows[] = $workflow;
+        }
+        return $rows;
+    }
+
+    public function workflowRunning(): bool
+    {
+        $stmt = $this->pdo->query("SELECT 1 FROM jobs WHERE kind = 'workflow' AND status = 'running' AND updated_at >= datetime('now', '-5 minutes') LIMIT 1");
+        return (bool)$stmt->fetchColumn();
+    }
+
+    public function recoverStaleWorkflowRuns(): void
+    {
+        $rows = $this->pdo->query("SELECT * FROM workflow_runs WHERE status = 'running' AND started_at <= datetime('now', '-5 minutes')")->fetchAll();
+        foreach ($rows as $row) {
+            $workflowId = (int)$row['workflow_id'];
+            $stmt = $this->pdo->prepare("SELECT 1 FROM jobs WHERE kind = 'workflow' AND ref_id = ? AND status = 'running' AND updated_at >= datetime('now', '-5 minutes') LIMIT 1");
+            $stmt->execute([$workflowId]);
+            if ($stmt->fetchColumn()) {
+                continue;
+            }
+            $this->updateWorkflowRun((int)$row['id'], [
+                'status' => 'failed',
+                'result' => 'The workflow run stopped before it finished.',
+                'finished_at' => date('Y-m-d H:i:s'),
+            ]);
+        }
+    }
+
     public function reopenStoppedTasks(): array
     {
         $stmt = $this->pdo->query("SELECT * FROM tasks WHERE project_id IS NOT NULL AND COALESCE(held, 0) = 1 AND schedule_time IS NOT NULL AND schedule_time != '' AND status IN ('todo', 'backlog', 'in_progress')");
@@ -856,7 +1156,7 @@ SQL);
 
     public function dueTasks(): array
     {
-        $stmt = $this->pdo->prepare("SELECT * FROM tasks WHERE project_id IS NOT NULL AND status IN ('todo', 'backlog', 'in_progress') AND COALESCE(held, 0) = 0 AND id NOT IN (SELECT ref_id FROM jobs WHERE kind = 'task' AND status IN ('running', 'error') AND ref_id IS NOT NULL) AND ((schedule_time IS NOT NULL AND schedule_time <= ?) OR (schedule_time IS NULL AND status = 'in_progress' AND COALESCE(recurrence_interval, 'none') NOT IN ('', 'none')) OR (schedule_time IS NULL AND status = 'in_progress' AND COALESCE(recurrence_interval, 'none') IN ('', 'none') AND project_id NOT IN (SELECT project_id FROM jobs WHERE project_id IS NOT NULL AND kind IN ('chat', 'subagent') AND status = 'running' AND updated_at >= datetime('now', '-5 minutes')))) ORDER BY schedule_time");
+        $stmt = $this->pdo->prepare("SELECT * FROM tasks WHERE project_id IS NOT NULL AND status IN ('todo', 'backlog', 'in_progress') AND COALESCE(held, 0) = 0 AND id NOT IN (SELECT ref_id FROM jobs WHERE kind = 'task' AND status IN ('running', 'error') AND ref_id IS NOT NULL) AND ((schedule_time IS NOT NULL AND schedule_time <= ?) OR (schedule_time IS NULL AND status = 'in_progress' AND project_id NOT IN (SELECT project_id FROM jobs WHERE project_id IS NOT NULL AND kind IN ('chat', 'subagent') AND status = 'running' AND updated_at >= datetime('now', '-5 minutes')))) ORDER BY schedule_time");
         $stmt->execute([date('Y-m-d H:i:s')]);
         $rows = $stmt->fetchAll();
         $tasks = array_map([$this, 'castTask'], $rows);
@@ -975,7 +1275,7 @@ SQL);
 
     public function modelInUse(): bool
     {
-        $stmt = $this->pdo->query("SELECT 1 FROM jobs WHERE kind IN ('chat', 'subagent', 'task', 'research') AND status = 'running' AND updated_at >= datetime('now', '-5 minutes') LIMIT 1");
+        $stmt = $this->pdo->query("SELECT 1 FROM jobs WHERE kind IN ('chat', 'subagent', 'task', 'research', 'workflow') AND status = 'running' AND updated_at >= datetime('now', '-5 minutes') LIMIT 1");
         return (bool)$stmt->fetchColumn();
     }
 
@@ -1040,8 +1340,8 @@ SQL);
 
     public function finishRunningJobs(): void
     {
-        $this->pdo->exec("UPDATE jobs SET status = 'done', updated_at = datetime('now') WHERE status = 'running' AND kind != 'task'");
-        $this->pdo->exec("UPDATE jobs SET status = 'interrupted', updated_at = datetime('now') WHERE status = 'running' AND kind = 'task'");
+        $this->pdo->exec("UPDATE jobs SET status = 'done', updated_at = datetime('now') WHERE status = 'running' AND kind NOT IN ('task', 'workflow')");
+        $this->pdo->exec("UPDATE jobs SET status = 'interrupted', updated_at = datetime('now') WHERE status = 'running' AND kind IN ('task', 'workflow')");
         $this->pdo->exec("UPDATE settings SET value = '0' WHERE key LIKE 'context_compress_lock_%'");
     }
 
@@ -1098,7 +1398,7 @@ SQL);
         if ($this->lockFresh('subagent_lock', Heartbeat::STALE_SECONDS)) {
             return true;
         }
-        $stmt = $this->pdo->query("SELECT 1 FROM jobs WHERE kind IN ('chat', 'subagent', 'task') AND status = 'running' AND updated_at >= datetime('now', '-5 minutes') LIMIT 1");
+        $stmt = $this->pdo->query("SELECT 1 FROM jobs WHERE kind IN ('chat', 'subagent', 'task', 'workflow') AND status = 'running' AND updated_at >= datetime('now', '-5 minutes') LIMIT 1");
         return (bool)$stmt->fetchColumn();
     }
 
@@ -1119,10 +1419,6 @@ SQL);
 
     private function runOnceAlreadyFinished(array $task): bool
     {
-        $recurrence = strtolower(trim((string)($task['recurrence_interval'] ?? 'none')));
-        if ($recurrence !== '' && $recurrence !== 'none') {
-            return false;
-        }
         $when = trim((string)($task['schedule_time'] ?? ''));
         if ($when !== '') {
             $at = strtotime($when);
@@ -2041,7 +2337,7 @@ SQL);
         $jobs = [];
         foreach ($this->runningJobs($projectId) as $row) {
             $kind = (string)($row['kind'] ?? '');
-            if ($kind !== 'task' && $kind !== 'subagent') {
+            if ($kind !== 'task' && $kind !== 'subagent' && $kind !== 'workflow') {
                 continue;
             }
             if ((string)($row['status'] ?? '') !== 'running') {
@@ -2137,6 +2433,19 @@ SQL);
     public function closeStoppedJob(array $job): void
     {
         $projectId = $job['project_id'] !== null ? (int)$job['project_id'] : 0;
+        if ((string)($job['kind'] ?? '') === 'workflow') {
+            $payload = $job['payload'] ?? null;
+            if (is_string($payload)) {
+                $payload = json_decode($payload, true);
+            }
+            $runId = is_array($payload) ? (int)($payload['run_id'] ?? 0) : 0;
+            if ($runId > 0) {
+                $this->updateWorkflowRun($runId, [
+                    'status' => 'stopped',
+                    'finished_at' => date('Y-m-d H:i:s'),
+                ]);
+            }
+        }
         if ((string)($job['kind'] ?? '') === 'task') {
             $taskId = (int)($job['ref_id'] ?? 0);
             if ($taskId <= 0) {
@@ -2154,7 +2463,7 @@ SQL);
         }
         $id = (int)($job['id'] ?? 0);
         if ($id > 0) {
-            if ((string)($job['kind'] ?? '') === 'task') {
+            if ((string)($job['kind'] ?? '') === 'task' || (string)($job['kind'] ?? '') === 'workflow') {
                 $this->interruptJob($id);
             } else {
                 $this->finishJob($id);
@@ -2586,6 +2895,22 @@ SQL);
         $row['id'] = (int)$row['id'];
         $row['project_id'] = $row['project_id'] !== null ? (int)$row['project_id'] : null;
         return $this->localLogClock($row);
+    }
+
+    private function castWorkflow(array $row): array
+    {
+        $row['id'] = (int)$row['id'];
+        $row['project_id'] = (int)$row['project_id'];
+        $row['active'] = (int)$row['active'];
+        return $row;
+    }
+
+    private function castWorkflowRun(array $row): array
+    {
+        $row['id'] = (int)$row['id'];
+        $row['workflow_id'] = (int)$row['workflow_id'];
+        $row['project_id'] = (int)$row['project_id'];
+        return $row;
     }
 
     private function castLoopLog(array $row): array

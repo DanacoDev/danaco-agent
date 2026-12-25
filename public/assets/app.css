@@ -1008,3 +1008,72 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
 @media (max-width: 980px) {
   .research-detail { width: min(320px, calc(100vw - 28px)); }
 }
+.workflows-view { display: flex; flex-direction: column; overflow: hidden; }
+.workflow-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 14px; min-height: 0; flex: 1; }
+.workflow-list { display: flex; flex-direction: column; gap: 8px; overflow: auto; }
+.workflow-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+}
+.workflow-card.active { box-shadow: inset 0 0 0 1px var(--gold); }
+.workflow-card-desc { color: var(--muted); font-size: 0.85rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.workflow-editor { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.workflow-trigger { display: flex; flex-wrap: wrap; gap: 10px; }
+.workflow-trigger .field { min-width: 160px; }
+.wf-stage { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 12px; min-height: 420px; }
+.wf-canvas {
+  position: relative; overflow: auto; min-height: 420px; background:
+    linear-gradient(90deg, rgba(227, 231, 238, 0.7) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(rgba(227, 231, 238, 0.7) 1px, transparent 1px) 0 0 / 24px 24px,
+    #f7f8fa;
+  border: 1px solid var(--line); border-radius: 14px;
+}
+.wf-edges { position: absolute; inset: 0; pointer-events: none; }
+.wf-edges path { fill: none; stroke: #9aa3b2; stroke-width: 2; }
+.wf-edges path.taken { stroke: #2ea44f; stroke-width: 2.6; }
+.wf-edges path.skipped { stroke: #c5cad3; stroke-dasharray: 5 5; }
+.wf-edges path.draft { stroke: var(--gold-text); stroke-dasharray: 4 4; }
+.wf-node {
+  position: absolute; width: 148px; min-height: 72px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 14px; padding: 10px 10px 12px;
+  display: flex; flex-direction: column; gap: 2px; cursor: grab; user-select: none;
+  box-shadow: 0 8px 18px rgba(26, 29, 36, 0.08);
+}
+.wf-node.picked { box-shadow: inset 0 0 0 1px var(--gold), 0 8px 18px rgba(26, 29, 36, 0.08); }
+.wf-node.run-done { border-color: #2ea44f; }
+.wf-node.run-failed { border-color: var(--danger); }
+.wf-node.run-waiting { border-color: var(--gold); }
+.wf-node.run-skipped { opacity: 0.55; }
+.wf-node-icon {
+  width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center;
+  background: #eef1f5; font-size: 0.85rem;
+}
+.wf-node strong { font-size: 0.86rem; }
+.wf-handle {
+  position: absolute; right: -7px; top: 30px; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid #7d8694; background: #fff; padding: 0;
+}
+.wf-handle.is-yes, .wf-handle.is-no { width: auto; height: auto; border-radius: 8px; padding: 0 5px; font-size: 0.68rem; right: -18px; }
+.wf-handle.is-yes { top: 16px; }
+.wf-handle.is-no { top: 42px; }
+.wf-plus {
+  position: absolute; right: -28px; top: 26px; width: 20px; height: 20px; border-radius: 50%;
+  border: 1px solid var(--line); background: #fff; padding: 0; line-height: 18px;
+}
+.wf-plus.is-yes { top: 8px; right: -46px; }
+.wf-plus.is-no { top: 44px; right: -46px; }
+.wf-add-menu {
+  position: absolute; z-index: 3; display: flex; flex-direction: column; background: #fff;
+  border: 1px solid var(--line); border-radius: 10px; padding: 6px; min-width: 120px;
+  box-shadow: var(--shadow);
+}
+.wf-add-menu button { text-align: left; background: none; border: 0; padding: 6px 8px; border-radius: 8px; }
+.wf-add-menu button:hover { background: #f3f4f6; }
+.wf-inspector { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px; overflow: auto; }
+.wf-inspector h3 { margin: 0 0 10px; }
+.wf-result { white-space: pre-wrap; font-size: 0.85rem; color: var(--muted); }
+.workflow-history { display: flex; flex-direction: column; gap: 8px; }
+.workflow-run { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+@media (max-width: 980px) {
+  .workflow-layout, .wf-stage { grid-template-columns: 1fr; }
+}

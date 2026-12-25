@@ -821,6 +821,9 @@ Other correct examples:
 <<tool>>
 {"name":"tasklist","args":{"action":"list"}}
 <<end>>
+<<tool>>
+{"name":"workflow","args":{"action":"list"}}
+<<end>>
 Never invent another call format. These do nothing:
 : filesystem
 : wiki/NOTES.md
@@ -831,7 +834,7 @@ Naming a tool in a list or sentence does nothing. Only the <<tool>> ... <<end>> 
 Do not print a tool call in the reply. Do not write a tool name followed by a JSON object. Draft XML such as <delegate> is thinking, not something the user should read.
 Do not say you wrote, updated, or created a file until a tool result confirms it. Showing the planned markdown in chat is not a write. Call wiki_memory with action write first, then answer. A project file is written by a subagent with filesystem action write.
 
-{$pdfNote}These are the skills at your disposal. delegate, tasklist, and wiki_memory are written out in full. Each other line is the description and the arguments. After another skill is called, its instructions are added here and stay while that call is still in this chat.
+{$pdfNote}These are the skills at your disposal. delegate, tasklist, workflow, and wiki_memory are written out in full. Each other line is the description and the arguments. After another skill is called, its instructions are added here and stay while that call is still in this chat.
 TXT;
         $projectId = $project ? (int)$project['id'] : 0;
         $omit = ['create_pdf', 'run_command', 'run_python'];
@@ -841,7 +844,7 @@ TXT;
         if ($projectId <= 0 || !$this->db->ftpAccounts($projectId)) {
             $omit[] = 'ftp';
         }
-        $expand = array_values(array_unique(array_merge(['delegate', 'tasklist', 'wiki_memory'], $expand)));
+        $expand = array_values(array_unique(array_merge(['delegate', 'tasklist', 'workflow', 'wiki_memory'], $expand)));
         $catalog = $this->skills->promptCatalog($omit, [
             'web_search' => $this->researchToolLine('web_search'),
             'fetch_url' => $this->researchToolLine('fetch_url'),
@@ -1400,6 +1403,12 @@ TXT;
             },
             'tasklist' => function (array $args) use ($projectId, &$createdTaskIds): string {
                 return $this->kanban($projectId, $args, $createdTaskIds);
+            },
+            'workflow' => function (array $args) use ($projectId): string {
+                return (new Workflow($this->db))->handle($projectId, $args);
+            },
+            'workflows' => function (array $args) use ($projectId): string {
+                return (new Workflow($this->db))->handle($projectId, $args);
             },
             'task_breakdown' => function (array $args) use ($projectId, &$createdTaskIds): string {
                 $args['action'] = 'create';
@@ -2045,10 +2054,6 @@ TXT;
                 }
             }
             if ($open === []) {
-                $recurrence = strtolower(trim((string)($task['recurrence_interval'] ?? 'none')));
-                if ($recurrence !== '' && $recurrence !== 'none') {
-                    return "\nTask #" . $task['id'] . ' finished its steps for this run. Leave it in progress. Do not delegate it again.';
-                }
                 return $note;
             }
             $line = "\nTask #" . $task['id'] . ' is not done. Open steps:';

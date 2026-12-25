@@ -1118,17 +1118,18 @@ class ProjectBackup
         $pdo = $this->db->pdo();
         $task = $pdo->prepare('INSERT INTO tasks (project_id, title, description, status, assigned_agent, schedule_time, recurrence_interval, result, finished_at, held, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))');
         foreach ($record['tasks'] as $row) {
+            $repeat = ($row['recurrence_interval'] ?? 'none') !== '' && ($row['recurrence_interval'] ?? 'none') !== 'none';
             $task->execute([
                 $projectId,
                 $row['title'],
                 $row['description'],
-                $row['status'],
+                $repeat ? 'in_progress' : $row['status'],
                 $row['assigned_agent'],
-                $row['schedule_time'],
-                $row['recurrence_interval'],
+                $repeat ? null : $row['schedule_time'],
+                'none',
                 $row['result'],
                 $row['finished_at'],
-                $row['held'] ?? 0,
+                $repeat ? 1 : ($row['held'] ?? 0),
                 $row['created_at'],
             ]);
         }
