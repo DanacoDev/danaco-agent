@@ -119,6 +119,56 @@ class WorkflowRunner
         return $this->db->workflowRun($runId);
     }
 
+    public function reject(int $runId): array
+    {
+        $run = $this->db->workflowRun($runId);
+        if (!$run || ($run['status'] ?? '') !== 'waiting') {
+            throw new InvalidArgumentException('That workflow run is not waiting for review.');
+        }
+        foreach ($run['nodes'] as $node) {
+            if (($node['status'] ?? '') === 'waiting') {
+                $this->db->saveWorkflowRunNode($runId, (string)$node['node_key'], 'failed', 'Rejected.', '');
+            }
+        }
+        $this->db->updateWorkflowRun($runId, ['status' => 'stopped', 'result' => 'Rejected.', 'finished_at' => date('Y-m-d H:i:s')]);
+        return $this->db->workflowRun($runId);
+    }
+
+    private function openReviewTask(array $workflow, array $node, int $runId, array $project): void
+    {
+        $key = (string)($node['node_key'] ?? '');
+        if ($this->db->taskByWorkflowNode($runId, $key)) {
+            return;
+        }
+        $config = is_array($node['config'] ?? null) ? $node['config'] : [];
+        $userId = (int)($config['assignee_user_id'] ?? $config['user_id'] ?? 0);
+        $user = $userId > 0 ? $this->db->user($userId) : null;
+        if (!$user) {
+            throw new RuntimeException('Choose a person for the human review step.');
+        }
+        $title = trim((string)($node['title'] ?? 'Review'));
+        if ($title === '') {
+            $title = 'Review';
+        }
+        $instruction = trim((string)($config['instruction'] ?? ''));
+        if ($instruction === '') {
+            $instruction = $title;
+        }
+        $task = $this->db->insertTask([
+            'project_id' => (int)$project['id'],
+            'title' => $title,
+            'description' => '',
+            'status' => 'in_progress',
+            'assigned_agent' => 'human',
+            'schedule_time' => null,
+            'workflow_run_id' => $runId,
+            'workflow_node_key' => $key,
+            'assignee_user_id' => $userId,
+        ]);
+        $this->db->updateTask((int)$task['id'], ['held' => 1, 'schedule_time' => null, 'status' => 'in_progress']);
+        $this->db->insertSubtask((int)$task['id'], $title, 'in_progress', 'human', $instruction);
+    }
+
     public function slotTaken(): bool
     {
         if ($this->db->workflowRunning()) {
@@ -168,8 +218,9 @@ class WorkflowRunner
                 $node = $nodes[$key];
                 $this->db->touchJob($jobId);
                 if (($node['type'] ?? '') === 'human') {
-                    $this->db->saveWorkflowRunNode($runId, $key, 'waiting', 'Waiting for approval.', '');
-                    $this->db->updateWorkflowRun($runId, ['status' => 'waiting', 'result' => 'Waiting for approval.']);
+                    $this->openReviewTask($workflow, $node, $runId, $project);
+                    $this->db->saveWorkflowRunNode($runId, $key, 'waiting', 'Waiting for review.', '');
+                    $this->db->updateWorkflowRun($runId, ['status' => 'waiting', 'result' => 'Waiting for review.']);
                     return;
                 }
                 $result = $this->execute($node, $state, $project);

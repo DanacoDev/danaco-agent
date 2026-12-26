@@ -164,8 +164,13 @@
           booting: true,
           authed: false,
           passwordSet: true,
+          loginEmail: '',
           password: '',
           loginError: '',
+          currentUser: null,
+          users: [],
+          userEdit: { id: 0, name: '', email: '', password: '', admin: false, builtin: false, privileges: {} },
+          userError: '',
           tab: 'chat',
           mobileNav: false,
           sidebarCollapsed: savedCollapse === null ? window.innerWidth < 1024 : savedCollapse === '1',
@@ -310,7 +315,7 @@
           archiveOpen: false,
           taskError: '',
           subtaskError: '',
-          taskFilter: { state: '' },
+          taskFilter: { state: 'todo' },
           taskLoading: false,
           agentNames: ['human', 'orchestrator', 'researcher', 'writer', 'coder', 'analyst', 'marketer'],
           tree: [],
@@ -714,6 +719,7 @@
           if (this.authed) this.refreshTab();
         },
         setTab(id) {
+          if (id !== 'compliance' && !this.canTab(id)) return;
           this.tab = id;
           this.mobileNav = false;
           this.refreshTab();
@@ -744,6 +750,7 @@
             const data = await this.api('/api/session');
             this.authed = !!data.authed;
             this.passwordSet = !!data.password_set;
+            this.currentUser = data.user || null;
             this.termsVersion = data.terms_version || '1';
             this.termsNeeded = !!data.authed && !data.terms_accepted;
             if (this.authed) await this.loadAll();
@@ -759,7 +766,7 @@
             const res = await fetch('/api/login', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ password: this.password })
+              body: JSON.stringify({ email: this.loginEmail, password: this.password })
             });
             const data = await res.json().catch(function () { return {}; });
             if (!res.ok) {
@@ -768,6 +775,7 @@
             }
             this.password = '';
             this.authed = true;
+            this.currentUser = data.user || null;
             await this.loadAll();
             const session = await this.api('/api/session');
             this.termsVersion = session.terms_version || '1';
@@ -783,28 +791,108 @@
             this.authed = false;
           }
           this.authed = false;
+          this.currentUser = null;
           this.termsNeeded = false;
           this.mobileNav = false;
           this.stopPoll();
         },
         async loadAll() {
-          const [projects, setup, skills, status] = await Promise.all([
-            this.api('/api/projects'),
-            this.api('/api/setup'),
-            this.api('/api/skills'),
-            this.api('/api/agents/status')
-          ]);
+          const projects = await this.api('/api/projects');
           this.projects = projects.projects;
           if (this.projectId !== 0 && !this.projects.some((project) => project.id === this.projectId)) {
             this.projectId = 0;
           }
-          this.applySettings(setup);
-          this.skills = skills.skills;
+          if (this.canTab('setup')) {
+            this.applySettings(await this.api('/api/setup'));
+          }
+          if (this.canTab('skills')) {
+            this.skills = (await this.api('/api/skills')).skills;
+          }
+          const status = await this.api('/api/agents/status');
           this.agents = status.agents;
           this.parallelWork = !!status.parallel;
+          if (this.canTab('workflows') || this.canTab('setup') || this.canTab('tasks')) {
+            await this.loadUsers();
+          }
+          if (this.isAdmin()) this.resetUserEdit();
+          if (!this.canTab(this.tab) && this.tab !== 'compliance') {
+            const first = this.visibleNav()[0];
+            if (first) this.setTab(first.id);
+          }
           await this.refreshModelLoad();
           await this.refreshTab();
           this.startPoll();
+        },
+        isAdmin() {
+          return !!(this.currentUser && this.currentUser.role === 'admin');
+        },
+        canTab(id) {
+          if (this.isAdmin()) return true;
+          return !!(this.currentUser && this.currentUser.privileges && this.currentUser.privileges[id]);
+        },
+        visibleNav() {
+          return this.nav.filter((item) => this.canTab(item.id));
+        },
+        canReviewTask(task) {
+          if (!task) return false;
+          if (!task.workflow_run_id) return true;
+          if (this.isAdmin()) return true;
+          return !!(this.currentUser && Number(task.assignee_user_id) === Number(this.currentUser.id));
+        },
+        async loadUsers() {
+          try {
+            const data = await this.api('/api/users');
+            this.users = data.users || [];
+          } catch (error) {
+            this.users = [];
+          }
+        },
+        resetUserEdit() {
+          this.userError = '';
+          this.userEdit = { id: 0, name: '', email: '', password: '', admin: false, builtin: false, privileges: { chat: true, tasks: true, research: false, workflows: false, workspace: false, agents: false, skills: false, setup: false } };
+        },
+        editUser(person) {
+          this.userError = '';
+          this.userEdit = {
+            id: person.id,
+            name: person.name,
+            email: person.email,
+            password: '',
+            admin: person.role === 'admin',
+            builtin: !!person.builtin,
+            privileges: Object.assign({}, person.privileges || {})
+          };
+        },
+        async saveUser() {
+          this.userError = '';
+          const body = {
+            name: this.userEdit.name,
+            email: this.userEdit.email,
+            password: this.userEdit.password,
+            admin: !!this.userEdit.admin,
+            privileges: this.userEdit.privileges
+          };
+          try {
+            if (this.userEdit.id) {
+              await this.api('/api/users/' + this.userEdit.id, { method: 'PATCH', body: body });
+            } else {
+              await this.api('/api/users', { method: 'POST', body: body });
+            }
+            this.resetUserEdit();
+            await this.loadUsers();
+          } catch (error) {
+            this.userError = error.message || 'Could not save that person.';
+          }
+        },
+        async deleteUser(person) {
+          this.userError = '';
+          try {
+            await this.api('/api/users/' + person.id + '/delete', { method: 'POST', body: {} });
+            if (this.userEdit.id === person.id) this.resetUserEdit();
+            await this.loadUsers();
+          } catch (error) {
+            this.userError = error.message || 'Could not delete that person.';
+          }
         },
         applySettings(payload) {
           this.settings = payload.settings || {};
@@ -2955,15 +3043,10 @@
           return Number(task && task.failed) === 1;
         },
         taskState(task) {
-          if (Number(task.held) === 1 && !task.schedule_time) return 'pending';
-          const when = String(task.schedule_time || '').trim();
-          if (when) {
-            const at = Date.parse(when.replace(' ', 'T'));
-            if (!Number.isNaN(at) && at > Date.now()) return 'scheduled';
-          }
-          const result = String(task.result || '').trim();
-          if (this.stepsDone(task) && result) return 'finished';
-          return 'active';
+          if (this.taskStatus(task) === 'done' || this.stepsDone(task)) return 'finished';
+          const steps = task && Array.isArray(task.subtasks) ? task.subtasks : [];
+          if (steps.some((sub) => this.subtaskStatus(sub) === 'done')) return 'active';
+          return 'todo';
         },
         taskNextRun(task) {
           if (Number(task.held) === 1 && !String(task.schedule_time || '').trim()) return '';
@@ -2992,14 +3075,12 @@
           return months[date.getMonth()] + ' ' + date.getDate() + ' ' + clock;
         },
         taskStatusIndex() {
-          const order = ['', 'pending', 'active', 'scheduled', 'finished'];
+          const order = ['todo', 'active', 'finished'];
           const index = order.indexOf(this.taskFilter.state);
           return index < 0 ? 0 : index;
         },
         taskMatchesFilter(task) {
-          const state = this.taskFilter.state;
-          if (state && this.taskState(task) !== state) return false;
-          return true;
+          return this.taskState(task) === this.taskFilter.state;
         },
         shownTasks() {
           return this.openTasks().filter((task) => this.taskMatchesFilter(task));
@@ -3309,6 +3390,7 @@
           try {
             await this.api('/api/tasks', { method: 'POST', body: body });
             this.cancelAddTask();
+            this.taskFilter.state = 'todo';
             await this.reloadTasks();
           } catch (error) {
             this.taskError = error.message || 'Could not add the task.';
@@ -3437,6 +3519,17 @@
           }
           this.setSubtaskStatus(task, sub, done ? 'in_progress' : 'done');
         },
+        async rejectReviewTask(task) {
+          this.humanStepError = '';
+          this.humanStepErrorId = 0;
+          try {
+            const saved = await this.api('/api/tasks/' + task.id + '/reject', { method: 'POST', body: {} });
+            this.replaceTask(saved.task);
+            await this.loadWorkflows(true);
+          } catch (error) {
+            this.humanStepError = error.message || 'Could not reject the review.';
+          }
+        },
         async finishHumanStep(task, sub) {
           const note = String(this.humanNotes[sub.id] || '').trim();
           const body = { status: 'done' };
@@ -3454,6 +3547,7 @@
             this.replaceTask(saved.task);
             this.expandedTasks[task.id] = true;
             delete this.humanNotes[sub.id];
+            if (saved.task && saved.task.workflow_run_id) await this.loadWorkflows(true);
           } catch (error) {
             this.taskReloadGen = (this.taskReloadGen || 0) + 1;
             this.humanStepError = error.message || 'Could not finish the step.';
@@ -4661,6 +4755,7 @@
           if (!node.config || typeof node.config !== 'object') node.config = {};
           if (node.type === 'agent' && !node.config.agent) node.config.agent = 'researcher';
           if (node.type === 'condition' && !node.config.op) node.config.op = 'not_empty';
+          if (node.type === 'human' && node.config.assignee_user_id) node.config.assignee_user_id = Number(node.config.assignee_user_id);
           return node;
         },
         workflowFieldFocused() {

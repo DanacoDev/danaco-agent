@@ -137,6 +137,9 @@ header('X-Danaco: 1');
         <h1>Agent Danaco</h1>
       </div>
       <p v-if="!passwordSet" class="form-error">No password is set. Run install.sh first.</p>
+      <label class="field">Email
+        <input v-model="loginEmail" type="email" name="email" autocomplete="username" required>
+      </label>
       <label class="field">Password
         <input v-model="password" type="password" name="password" autocomplete="current-password" required>
       </label>
@@ -151,7 +154,7 @@ header('X-Danaco: 1');
         <img class="brand-icon" src="/assets/logo.png" alt="">
         <strong class="brand-name">Agent Danaco</strong>
       </div>
-      <button v-for="item in nav" :key="item.id" type="button" class="nav-btn" :class="{active: tab===item.id}" :aria-current="tab===item.id ? 'page' : null" @click="setTab(item.id)">
+      <button v-for="item in visibleNav()" :key="item.id" type="button" class="nav-btn" :class="{active: tab===item.id}" :aria-current="tab===item.id ? 'page' : null" @click="setTab(item.id)">
         <svg class="ico"><use :href="'#' + item.icon"></use></svg>
         <span class="nav-label">{{ item.label }}</span>
       </button>
@@ -304,10 +307,8 @@ header('X-Danaco: 1');
               <h2>Tasks</h2>
               <div class="task-status" role="radiogroup" aria-label="Status">
                 <span class="task-status-thumb" :style="{ transform: 'translateX(' + taskStatusIndex() * 100 + '%)' }"></span>
-                <button type="button" role="radio" :aria-checked="taskFilter.state === '' ? 'true' : 'false'" :class="{ 'is-on': !taskFilter.state }" @click="taskFilter.state = ''">All</button>
-                <button type="button" role="radio" :aria-checked="taskFilter.state === 'pending' ? 'true' : 'false'" :class="{ 'is-on': taskFilter.state === 'pending' }" @click="taskFilter.state = 'pending'">Pending</button>
+                <button type="button" role="radio" :aria-checked="taskFilter.state === 'todo' ? 'true' : 'false'" :class="{ 'is-on': taskFilter.state === 'todo' }" @click="taskFilter.state = 'todo'">To do</button>
                 <button type="button" role="radio" :aria-checked="taskFilter.state === 'active' ? 'true' : 'false'" :class="{ 'is-on': taskFilter.state === 'active' }" @click="taskFilter.state = 'active'">Active</button>
-                <button type="button" role="radio" :aria-checked="taskFilter.state === 'scheduled' ? 'true' : 'false'" :class="{ 'is-on': taskFilter.state === 'scheduled' }" @click="taskFilter.state = 'scheduled'">Scheduled</button>
                 <button type="button" role="radio" :aria-checked="taskFilter.state === 'finished' ? 'true' : 'false'" :class="{ 'is-on': taskFilter.state === 'finished' }" @click="taskFilter.state = 'finished'">Finished</button>
               </div>
               <button class="btn btn-gold" type="button" @click="startAddTask">Add task</button>
@@ -409,10 +410,11 @@ header('X-Danaco: 1');
                     </div>
                     <p v-if="openSubtask !== sub.id && sub.description && !stepResult(task, sub)" class="subtask-detail">{{ sub.description }}</p>
                     <p v-if="openSubtask !== sub.id && stepResult(task, sub)" class="task-result is-full step-result"><span class="task-result-label">Result:</span><span class="task-result-line"><template v-for="(part, index) in resultParts(stepResult(task, sub))" :key="index"><a v-if="part.href" :href="part.href" target="_blank" rel="noopener">{{ part.text }}</a><span v-else>{{ part.text }}</span></template></span></p>
-                    <form v-if="isCurrentHumanStep(task, sub) && openSubtask !== sub.id" class="human-step" @submit.prevent="finishHumanStep(task, sub)">
+                    <form v-if="isCurrentHumanStep(task, sub) && openSubtask !== sub.id && canReviewTask(task)" class="human-step" @submit.prevent="finishHumanStep(task, sub)">
                       <textarea v-model="humanNotes[sub.id]" rows="3" placeholder="Further instructions" :aria-label="'Further instructions for ' + sub.title"></textarea>
                       <p v-if="humanStepErrorId === sub.id && humanStepError" class="form-error">{{ humanStepError }}</p>
                       <button class="btn" type="submit">Finish step</button>
+                      <button v-if="task.workflow_run_id" class="btn" type="button" @click="rejectReviewTask(task)">Reject</button>
                     </form>
                     <form v-if="openSubtask === sub.id" class="subtask-form" @submit.prevent="saveSubtask(task, sub)">
                       <label class="field">Title<input v-model="subtaskEdit.title"></label>
@@ -743,7 +745,7 @@ header('X-Danaco: 1');
                   </div>
                 </div>
                 <p v-else class="workflow-board-empty muted">Choose a workflow, or add one.</p>
-                <p v-if="workflowWaitRun()" class="banner workflow-board-banner">Waiting for your approval. <button class="btn btn-gold" type="button" :disabled="workflowBusy" @click="approveOpenWorkflow">Approve</button></p>
+                <p v-if="workflowWaitRun()" class="banner workflow-board-banner">Waiting for review on the Tasks list.</p>
                 <aside v-if="workflowNode()" class="wf-inspector" @click.stop>
                   <h3>{{ workflowNode().title }}</h3>
                   <label class="field">Node title<input v-model="workflowNode().title" @change="saveOpenWorkflow"></label>
@@ -779,6 +781,15 @@ header('X-Danaco: 1');
                         <option>analyst</option>
                         <option>marketer</option>
                         <option>consultant</option>
+                      </select>
+                    </label>
+                    <label class="field">Instruction<textarea v-model="workflowNode().config.instruction" rows="5" @change="saveOpenWorkflow"></textarea></label>
+                  </template>
+                  <template v-else-if="workflowNode().type === 'human'">
+                    <label class="field">Person
+                      <select v-model="workflowNode().config.assignee_user_id" @change="saveOpenWorkflow">
+                        <option value="">Choose a person</option>
+                        <option v-for="person in users" :key="person.id" :value="person.id">{{ person.name }}</option>
                       </select>
                     </label>
                     <label class="field">Instruction<textarea v-model="workflowNode().config.instruction" rows="5" @change="saveOpenWorkflow"></textarea></label>
@@ -1451,6 +1462,32 @@ header('X-Danaco: 1');
               <button v-else class="btn" type="button" @click="setSystemControl(false)">Turn off</button>
               <p v-if="systemControlMessage" :class="systemControlError ? 'form-error' : 'form-ok'">{{ systemControlMessage }}</p>
             </form>
+            <div class="setup-box" v-if="isAdmin()">
+              <h3>Team</h3>
+              <p class="hint">Admin can do everything. Other people get the tabs you tick.</p>
+              <article v-for="person in users" :key="'user'+person.id" class="team-person">
+                <strong>{{ person.name }}</strong>
+                <span class="muted">{{ person.email }} · {{ person.role === 'admin' ? 'Admin' : 'Custom privileges' }}</span>
+                <div class="task-actions">
+                  <button class="btn" type="button" @click="editUser(person)">Edit</button>
+                  <button v-if="!person.builtin" class="btn" type="button" @click="deleteUser(person)">Delete</button>
+                </div>
+              </article>
+              <form class="team-form" @submit.prevent="saveUser">
+                <label class="field">Name<input v-model="userEdit.name" :disabled="userEdit.builtin" required></label>
+                <label class="field">Email<input v-model="userEdit.email" type="email" required></label>
+                <label class="field">Password<input v-model="userEdit.password" type="password" autocomplete="new-password" :placeholder="userEdit.id ? 'Leave blank to keep the current password' : ''" :required="!userEdit.id"></label>
+                <label class="check-row"><input type="checkbox" v-model="userEdit.admin" :disabled="userEdit.builtin"> Admin</label>
+                <div v-if="!userEdit.admin" class="team-privileges">
+                  <label v-for="item in nav" :key="'priv'+item.id" class="check-row"><input type="checkbox" v-model="userEdit.privileges[item.id]"> {{ item.label }}</label>
+                </div>
+                <p v-if="userError" class="form-error">{{ userError }}</p>
+                <div class="task-actions">
+                  <button class="btn btn-gold" type="submit">{{ userEdit.id ? 'Save person' : 'Add person' }}</button>
+                  <button v-if="userEdit.id" class="btn" type="button" @click="resetUserEdit">Cancel</button>
+                </div>
+              </form>
+            </div>
             <form id="setup-password" class="setup-box" @submit.prevent="changePassword">
               <h3>Password</h3>
               <label class="field">Current<input v-model="passwordForm.current" type="password" autocomplete="current-password"></label>
@@ -1468,7 +1505,7 @@ header('X-Danaco: 1');
     <div v-if="mobileNav" class="drawer-backdrop" @click="mobileNav = false">
       <aside class="drawer" @click.stop>
         <div class="brand"><img class="brand-icon" src="/assets/logo.png" alt=""><strong>Agent Danaco</strong></div>
-        <button v-for="item in nav" :key="'d'+item.id" type="button" class="nav-btn" :class="{active: tab===item.id}" @click="setTab(item.id)">
+        <button v-for="item in visibleNav()" :key="'d'+item.id" type="button" class="nav-btn" :class="{active: tab===item.id}" @click="setTab(item.id)">
           <svg class="ico"><use :href="'#' + item.icon"></use></svg>
           <span>{{ item.label }}</span>
         </button>

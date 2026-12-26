@@ -137,6 +137,27 @@ SQL);
             $this->pdo->exec('ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0');
             $this->pdo->exec('UPDATE tasks SET position = -id');
         }
+        if (!in_array('workflow_run_id', $taskColumns, true)) {
+            $this->pdo->exec('ALTER TABLE tasks ADD COLUMN workflow_run_id INTEGER NULL');
+        }
+        if (!in_array('workflow_node_key', $taskColumns, true)) {
+            $this->pdo->exec("ALTER TABLE tasks ADD COLUMN workflow_node_key TEXT NOT NULL DEFAULT ''");
+        }
+        if (!in_array('assignee_user_id', $taskColumns, true)) {
+            $this->pdo->exec('ALTER TABLE tasks ADD COLUMN assignee_user_id INTEGER NULL');
+        }
+        $this->pdo->exec(<<<'SQL'
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'user',
+    password_hash TEXT NOT NULL DEFAULT '',
+    privileges TEXT NOT NULL DEFAULT '{}',
+    builtin INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+SQL);
         $projectColumns = array_column($this->pdo->query('PRAGMA table_info(projects)')->fetchAll(), 'name');
         if (!in_array('former_name', $projectColumns, true)) {
             $this->pdo->exec('ALTER TABLE projects ADD COLUMN former_name TEXT');
@@ -371,6 +392,7 @@ SQL);
         foreach ($defaults as $key => $value) {
             $stmt->execute([$key, $value]);
         }
+        $this->ensureBuiltinAdmin();
         if ($this->getSetting('max_turns_raised') !== '1') {
             if ((int)$this->getSetting('max_turns', '8') <= 8) {
                 $this->setSetting('max_turns', '50');
@@ -684,7 +706,7 @@ SQL);
             $pos->execute([$projectId]);
             $position = (int)$pos->fetchColumn();
         }
-        $stmt = $this->pdo->prepare('INSERT INTO tasks (project_id, title, description, status, assigned_agent, schedule_time, recurrence_interval, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+        $stmt = $this->pdo->prepare('INSERT INTO tasks (project_id, title, description, status, assigned_agent, schedule_time, recurrence_interval, position, workflow_run_id, workflow_node_key, assignee_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         $stmt->execute([
             $projectId,
             $fields['title'],
@@ -694,13 +716,16 @@ SQL);
             $fields['schedule_time'] ?? null,
             'none',
             $position,
+            $fields['workflow_run_id'] ?? null,
+            $fields['workflow_node_key'] ?? '',
+            $fields['assignee_user_id'] ?? null,
         ]);
         return $this->task((int)$this->pdo->lastInsertId());
     }
 
     public function updateTask(int $id, array $fields): ?array
     {
-        $allowed = ['title', 'description', 'status', 'assigned_agent', 'schedule_time', 'recurrence_interval', 'project_id', 'result', 'finished_at', 'held', 'failed'];
+        $allowed = ['title', 'description', 'status', 'assigned_agent', 'schedule_time', 'recurrence_interval', 'project_id', 'result', 'finished_at', 'held', 'failed', 'workflow_run_id', 'workflow_node_key', 'assignee_user_id'];
         $sets = [];
         $values = [];
         foreach ($allowed as $key) {
@@ -2765,6 +2790,9 @@ SQL);
         $row['held'] = (int)($row['held'] ?? 0);
         $row['failed'] = (int)($row['failed'] ?? 0);
         $row['position'] = (int)($row['position'] ?? 0);
+        $row['workflow_run_id'] = isset($row['workflow_run_id']) && $row['workflow_run_id'] !== null && $row['workflow_run_id'] !== '' ? (int)$row['workflow_run_id'] : null;
+        $row['workflow_node_key'] = (string)($row['workflow_node_key'] ?? '');
+        $row['assignee_user_id'] = isset($row['assignee_user_id']) && $row['assignee_user_id'] !== null && $row['assignee_user_id'] !== '' ? (int)$row['assignee_user_id'] : null;
         return $row;
     }
 
@@ -2927,6 +2955,175 @@ SQL);
         if ($stamp !== '') {
             $row['created_at'] = app_local_stamp($stamp, 'Y-m-d H:i:s');
         }
+        return $row;
+    }
+
+    public const TABS = ['chat', 'tasks', 'research', 'workflows', 'workspace', 'agents', 'skills', 'setup'];
+
+    public function ensureBuiltinAdmin(): ?array
+    {
+        $admin = $this->builtinAdmin();
+        $hash = (string)$this->getSetting('password_hash', '');
+        if ($admin) {
+            if ($hash !== '' && (string)($admin['password_hash'] ?? '') === '') {
+                $this->pdo->prepare('UPDATE users SET password_hash = ? WHERE id = ?')->execute([$hash, (int)$admin['id']]);
+                return $this->user((int)$admin['id']);
+            }
+            return $admin;
+        }
+        if ($hash === '') {
+            return null;
+        }
+        $this->pdo->prepare('INSERT INTO users (name, email, role, password_hash, privileges, builtin) VALUES (?, ?, ?, ?, ?, 1)')->execute([
+            'Admin',
+            'admin@localhost',
+            'admin',
+            $hash,
+            '{}',
+        ]);
+        return $this->builtinAdmin();
+    }
+
+    public function passwordSet(): bool
+    {
+        $admin = $this->ensureBuiltinAdmin();
+        if ($admin && (string)($admin['password_hash'] ?? '') !== '') {
+            return true;
+        }
+        return (string)$this->getSetting('password_hash', '') !== '';
+    }
+
+    public function builtinAdmin(): ?array
+    {
+        $row = $this->pdo->query('SELECT * FROM users WHERE builtin = 1 ORDER BY id LIMIT 1')->fetch();
+        return $row ? $this->castUser($row) : null;
+    }
+
+    public function users(): array
+    {
+        $rows = $this->pdo->query('SELECT * FROM users ORDER BY builtin DESC, name COLLATE NOCASE, id')->fetchAll();
+        return array_map([$this, 'castUser'], $rows);
+    }
+
+    public function user(int $id): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM users WHERE id = ?');
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        return $row ? $this->castUser($row) : null;
+    }
+
+    public function userByEmail(string $email): ?array
+    {
+        $email = strtolower(trim($email));
+        if ($email === '') {
+            return null;
+        }
+        $stmt = $this->pdo->prepare('SELECT * FROM users WHERE lower(email) = ? ORDER BY id LIMIT 1');
+        $stmt->execute([$email]);
+        $row = $stmt->fetch();
+        return $row ? $this->castUser($row) : null;
+    }
+
+    public function insertUser(array $fields): array
+    {
+        $this->pdo->prepare('INSERT INTO users (name, email, role, password_hash, privileges, builtin) VALUES (?, ?, ?, ?, ?, 0)')->execute([
+            $fields['name'],
+            $fields['email'],
+            $fields['role'] ?? 'user',
+            $fields['password_hash'] ?? '',
+            $fields['privileges'] ?? '{}',
+        ]);
+        return $this->user((int)$this->pdo->lastInsertId());
+    }
+
+    public function updateUser(int $id, array $fields): ?array
+    {
+        $allowed = ['name', 'email', 'role', 'password_hash', 'privileges'];
+        $sets = [];
+        $values = [];
+        foreach ($allowed as $key) {
+            if (!array_key_exists($key, $fields)) {
+                continue;
+            }
+            $sets[] = $key . ' = ?';
+            $values[] = $fields[$key];
+        }
+        if ($sets) {
+            $values[] = $id;
+            $this->pdo->prepare('UPDATE users SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($values);
+        }
+        $user = $this->user($id);
+        if ($user && (int)$user['builtin'] === 1 && isset($fields['password_hash'])) {
+            $this->setSetting('password_hash', (string)$fields['password_hash']);
+        }
+        return $user;
+    }
+
+    public function deleteUser(int $id): bool
+    {
+        $user = $this->user($id);
+        if (!$user || (int)$user['builtin'] === 1) {
+            return false;
+        }
+        $this->pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$id]);
+        return true;
+    }
+
+    public function publicUser(?array $user): ?array
+    {
+        if (!$user) {
+            return null;
+        }
+        return [
+            'id' => (int)$user['id'],
+            'name' => (string)$user['name'],
+            'email' => (string)$user['email'],
+            'role' => (string)$user['role'],
+            'privileges' => is_array($user['privileges'] ?? null) ? $user['privileges'] : [],
+            'builtin' => (int)($user['builtin'] ?? 0),
+        ];
+    }
+
+    public function userCan(?array $user, string $tab): bool
+    {
+        if (!$user) {
+            return false;
+        }
+        if ((string)($user['role'] ?? '') === 'admin') {
+            return true;
+        }
+        $privileges = is_array($user['privileges'] ?? null) ? $user['privileges'] : [];
+        return !empty($privileges[$tab]);
+    }
+
+    public function taskByWorkflowNode(int $runId, string $nodeKey): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM tasks WHERE workflow_run_id = ? AND workflow_node_key = ? ORDER BY id DESC LIMIT 1');
+        $stmt->execute([$runId, $nodeKey]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return null;
+        }
+        $tasks = $this->attachSubtasks([$this->castTask($row)]);
+        return $tasks[0];
+    }
+
+    private function castUser(array $row): array
+    {
+        $row['id'] = (int)$row['id'];
+        $row['builtin'] = (int)($row['builtin'] ?? 0);
+        $decoded = json_decode((string)($row['privileges'] ?? '{}'), true);
+        $privileges = [];
+        foreach (self::TABS as $tab) {
+            $privileges[$tab] = is_array($decoded) && !empty($decoded[$tab]);
+        }
+        if ((string)($row['role'] ?? '') === 'admin') {
+            foreach (self::TABS as $tab) {
+                $privileges[$tab] = true;
+            }
+        }
+        $row['privileges'] = $privileges;
         return $row;
     }
 }

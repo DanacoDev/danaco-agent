@@ -19,8 +19,13 @@ if (strlen($password) < 8 || strlen($password) > 200) {
 }
 
 $db = Database::instance();
-$existed = (string)$db->getSetting('password_hash', '') !== '';
-$db->setSetting('password_hash', password_hash($password, PASSWORD_DEFAULT));
+$existed = $db->passwordSet();
+$hash = password_hash($password, PASSWORD_DEFAULT);
+$db->setSetting('password_hash', $hash);
+$admin = $db->ensureBuiltinAdmin();
+if ($admin) {
+    $db->updateUser((int)$admin['id'], ['password_hash' => $hash]);
+}
 
 $mode = getenv('MODEL_MODE') ?: '';
 if (in_array($mode, ['cloud', 'local', 'cpu_failsafe'], true)) {

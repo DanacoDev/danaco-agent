@@ -23,6 +23,11 @@ class Api
         $router->add('POST', '#^/api/tasks/reorder$#', $this->guard(fn() => $this->reorderTasks()));
         $router->add('PATCH', '#^/api/tasks/(?P<id>\d+)$#', $this->guard(fn(array $args) => $this->updateTask((int)$args['id'])));
         $router->add('POST', '#^/api/tasks/(?P<id>\d+)/delete$#', $this->guard(fn(array $args) => $this->deleteTask((int)$args['id'])));
+        $router->add('POST', '#^/api/tasks/(?P<id>\d+)/reject$#', $this->guard(fn(array $args) => $this->rejectTask((int)$args['id'])));
+        $router->add('GET', '#^/api/users$#', $this->guard(fn() => $this->users()));
+        $router->add('POST', '#^/api/users$#', $this->guard(fn() => $this->createUser()));
+        $router->add('PATCH', '#^/api/users/(?P<id>\d+)$#', $this->guard(fn(array $args) => $this->updateUser((int)$args['id'])));
+        $router->add('POST', '#^/api/users/(?P<id>\d+)/delete$#', $this->guard(fn(array $args) => $this->deleteUser((int)$args['id'])));
         $router->add('POST', '#^/api/tasks/(?P<id>\d+)/subtasks$#', $this->guard(fn(array $args) => $this->createSubtask((int)$args['id'])));
         $router->add('POST', '#^/api/tasks/(?P<id>\d+)/subtasks/reorder$#', $this->guard(fn(array $args) => $this->reorderSubtasks((int)$args['id'])));
         $router->add('PATCH', '#^/api/subtasks/(?P<id>\d+)$#', $this->guard(fn(array $args) => $this->updateSubtask((int)$args['id'])));
@@ -144,26 +149,30 @@ class Api
             $this->json(['error' => 'Too many attempts. Try again in a few minutes.'], 429);
             return;
         }
-        $hash = (string)$this->db->getSetting('password_hash', '');
-        if ($hash === '') {
+        if (!$this->db->passwordSet()) {
             $this->json(['error' => 'No password is set. Run install.sh first.'], 503);
             return;
         }
+        $email = strtolower(trim((string)($this->input()['email'] ?? '')));
         $password = (string)($this->input()['password'] ?? '');
-        if (!password_verify($password, $hash)) {
+        $user = $email !== '' ? $this->db->userByEmail($email) : null;
+        $hash = $user ? (string)($user['password_hash'] ?? '') : '';
+        if (!$user || $hash === '' || !password_verify($password, $hash)) {
             $this->db->recordLogin($ip, false);
-            $this->json(['error' => 'Wrong password.'], 401);
+            $this->json(['error' => 'Wrong email or password.'], 401);
             return;
         }
         $this->db->clearLogins($ip);
         session_regenerate_id(true);
         $_SESSION['authed'] = true;
-        $this->json(['ok' => true]);
+        $_SESSION['user_id'] = (int)$user['id'];
+        $this->json(['ok' => true, 'user' => $this->db->publicUser($user)]);
     }
 
     private function logout(): void
     {
         $_SESSION = [];
+        unset($_SESSION['user_id']);
         $params = session_get_cookie_params();
         setcookie(session_name(), '', [
             'expires' => time() - 42000,
@@ -179,11 +188,13 @@ class Api
     private function session(): void
     {
         $docs = new ComplianceDocs($this->db);
+        $user = $this->signedInUser();
         $this->json([
-            'authed' => !empty($_SESSION['authed']),
-            'password_set' => (string)$this->db->getSetting('password_hash', '') !== '',
+            'authed' => $user !== null,
+            'password_set' => $this->db->passwordSet(),
             'terms_accepted' => $docs->termsAccepted(),
             'terms_version' => ComplianceDocs::TERMS_VERSION,
+            'user' => $this->db->publicUser($user),
         ]);
     }
 
@@ -1090,8 +1101,152 @@ class Api
             }
             $fields['result'] = $result;
         }
+        $task = $this->db->task((int)$existing['task_id']);
+        if ($task && (int)($task['workflow_run_id'] ?? 0) > 0 && array_key_exists('status', $fields) && !$this->canReviewTask($task)) {
+            $this->json(['error' => 'Only the assigned person or an Admin can finish this review.'], 403);
+            return;
+        }
         $this->db->updateSubtask($id, $fields);
-        $this->json(['task' => $this->db->syncTaskFromSteps($this->db->task((int)$existing['task_id']))]);
+        $saved = $this->db->syncTaskFromSteps($this->db->task((int)$existing['task_id']));
+        if ($saved && (int)($saved['workflow_run_id'] ?? 0) > 0 && (string)($saved['status'] ?? '') === 'done' && (int)($saved['failed'] ?? 0) !== 1) {
+            try {
+                (new WorkflowRunner($this->db))->approve((int)$saved['workflow_run_id']);
+            } catch (InvalidArgumentException $e) {
+                $this->json(['error' => $e->getMessage()], 422);
+                return;
+            }
+        }
+        $this->json(['task' => $saved]);
+    }
+
+    private function rejectTask(int $id): void
+    {
+        $task = $this->db->task($id);
+        if (!$task) {
+            $this->json(['error' => 'Task not found.'], 404);
+            return;
+        }
+        if ((int)($task['workflow_run_id'] ?? 0) < 1) {
+            $this->json(['error' => 'That task is not a workflow review.'], 422);
+            return;
+        }
+        if (!$this->canReviewTask($task)) {
+            $this->json(['error' => 'Only the assigned person or an Admin can reject this review.'], 403);
+            return;
+        }
+        foreach ($task['subtasks'] ?? [] as $sub) {
+            if (!is_array($sub) || (string)($sub['status'] ?? '') === 'done') {
+                continue;
+            }
+            $this->db->updateSubtask((int)$sub['id'], ['status' => 'done', 'result' => 'Rejected']);
+        }
+        $saved = $this->db->updateTask($id, [
+            'status' => 'done',
+            'result' => 'Rejected',
+            'finished_at' => date('Y-m-d H:i:s'),
+            'failed' => 1,
+        ]);
+        try {
+            (new WorkflowRunner($this->db))->reject((int)$task['workflow_run_id']);
+        } catch (InvalidArgumentException $e) {
+            $this->json(['error' => $e->getMessage()], 422);
+            return;
+        }
+        $this->json(['task' => $saved ? $this->db->task($id) : $task]);
+    }
+
+    private function users(): void
+    {
+        $this->json(['users' => array_map(fn(array $user) => $this->db->publicUser($user), $this->db->users())]);
+    }
+
+    private function createUser(): void
+    {
+        $this->requireAdmin();
+        try {
+            $user = $this->saveUser(null, $this->input());
+        } catch (InvalidArgumentException $e) {
+            $this->json(['error' => $e->getMessage()], 422);
+            return;
+        }
+        $this->json(['user' => $this->db->publicUser($user)]);
+    }
+
+    private function updateUser(int $id): void
+    {
+        $this->requireAdmin();
+        if (!$this->db->user($id)) {
+            $this->json(['error' => 'User not found.'], 404);
+            return;
+        }
+        try {
+            $user = $this->saveUser($id, $this->input());
+        } catch (InvalidArgumentException $e) {
+            $this->json(['error' => $e->getMessage()], 422);
+            return;
+        }
+        $this->json(['user' => $this->db->publicUser($user)]);
+    }
+
+    private function deleteUser(int $id): void
+    {
+        $this->requireAdmin();
+        if (!$this->db->deleteUser($id)) {
+            $this->json(['error' => 'That user cannot be deleted.'], 422);
+            return;
+        }
+        $this->json(['ok' => true]);
+    }
+
+    private function saveUser(?int $id, array $body): array
+    {
+        $current = $id ? $this->db->user($id) : null;
+        $name = trim((string)($body['name'] ?? ($current['name'] ?? '')));
+        if ($name === '' || strlen($name) > 80) {
+            throw new InvalidArgumentException('Name is required.');
+        }
+        $email = strtolower(trim((string)($body['email'] ?? ($current['email'] ?? ''))));
+        if ($email === '' || !str_contains($email, '@') || strlen($email) > 120) {
+            throw new InvalidArgumentException('Enter an email.');
+        }
+        $owner = $this->db->userByEmail($email);
+        if ($owner && (int)$owner['id'] !== (int)($current['id'] ?? 0)) {
+            throw new InvalidArgumentException('That email is already used.');
+        }
+        $admin = !empty($body['admin']) || (($body['role'] ?? '') === 'admin');
+        if ($current && (int)$current['builtin'] === 1) {
+            $admin = true;
+            $name = 'Admin';
+        }
+        $role = $admin ? 'admin' : 'user';
+        $privileges = [];
+        $raw = is_array($body['privileges'] ?? null) ? $body['privileges'] : [];
+        foreach (Database::TABS as $tab) {
+            $privileges[$tab] = $admin || !empty($raw[$tab]);
+        }
+        $password = (string)($body['password'] ?? '');
+        $fields = [
+            'name' => $name,
+            'email' => $email,
+            'role' => $role,
+            'privileges' => json_encode($privileges),
+        ];
+        if ($password !== '') {
+            if (strlen($password) < 8 || strlen($password) > 200) {
+                throw new InvalidArgumentException('Use at least 8 characters.');
+            }
+            $fields['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
+        } elseif (!$current) {
+            throw new InvalidArgumentException('Set a password so they can sign in.');
+        }
+        if ($current) {
+            $saved = $this->db->updateUser((int)$current['id'], $fields);
+            if (!$saved) {
+                throw new InvalidArgumentException('User not found.');
+            }
+            return $saved;
+        }
+        return $this->db->insertUser($fields);
     }
 
     private function deleteSubtask(int $id): void
@@ -3046,7 +3201,8 @@ class Api
         $current = (string)($body['current'] ?? '');
         $next = (string)($body['next'] ?? '');
         $confirm = (string)($body['confirm'] ?? '');
-        $hash = (string)$this->db->getSetting('password_hash', '');
+        $user = $this->signedInUser();
+        $hash = $user ? (string)($user['password_hash'] ?? '') : '';
         if ($hash === '' || !password_verify($current, $hash)) {
             $this->json(['error' => 'Current password is wrong.'], 401);
             return;
@@ -3059,9 +3215,10 @@ class Api
             $this->json(['error' => 'New passwords do not match.'], 422);
             return;
         }
-        $this->db->setSetting('password_hash', password_hash($next, PASSWORD_DEFAULT));
+        $this->db->updateUser((int)$user['id'], ['password_hash' => password_hash($next, PASSWORD_DEFAULT)]);
         session_regenerate_id(true);
         $_SESSION['authed'] = true;
+        $_SESSION['user_id'] = (int)$user['id'];
         $this->json(['ok' => true]);
     }
 
@@ -3071,7 +3228,8 @@ class Api
         $enabled = !empty($body['enabled']);
         if ($enabled) {
             $password = (string)($body['password'] ?? '');
-            $hash = (string)$this->db->getSetting('password_hash', '');
+            $user = $this->signedInUser();
+            $hash = $user ? (string)($user['password_hash'] ?? '') : '';
             if ($hash === '' || !password_verify($password, $hash)) {
                 $this->json(['error' => 'Wrong password.'], 422);
                 return;
@@ -5285,10 +5443,96 @@ class Api
 
     private function requireAuth(): void
     {
-        if (empty($_SESSION['authed'])) {
+        $user = $this->signedInUser();
+        if (!$user) {
             $this->json(['error' => 'Unauthorized'], 401);
             exit;
         }
+        $_SESSION['authed'] = true;
+        $_SESSION['user_id'] = (int)$user['id'];
+        $tab = $this->routeTab();
+        if ($tab === 'users') {
+            if (!$this->db->userCan($user, 'workflows') && !$this->db->userCan($user, 'setup') && !$this->db->userCan($user, 'tasks')) {
+                $this->json(['error' => 'You do not have access to that.'], 403);
+                exit;
+            }
+            return;
+        }
+        if ($tab !== '' && !$this->db->userCan($user, $tab)) {
+            $this->json(['error' => 'You do not have access to that.'], 403);
+            exit;
+        }
+    }
+
+    private function signedInUser(): ?array
+    {
+        $id = (int)($_SESSION['user_id'] ?? 0);
+        if ($id > 0) {
+            return $this->db->user($id);
+        }
+        if (!empty($_SESSION['authed'])) {
+            return $this->db->ensureBuiltinAdmin();
+        }
+        return null;
+    }
+
+    private function routeTab(): string
+    {
+        $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+        $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+        if ($uri === '/api/compliance/terms') {
+            return '';
+        }
+        if (str_starts_with($uri, '/api/users')) {
+            return $method === 'GET' ? 'users' : 'setup';
+        }
+        if (preg_match('#^/api/(tasks|subtasks)#', $uri)) {
+            return 'tasks';
+        }
+        if (str_starts_with($uri, '/api/workflows')) {
+            return 'workflows';
+        }
+        if (str_starts_with($uri, '/api/research')) {
+            return 'research';
+        }
+        if (preg_match('#^/api/(workspace|wiki)#', $uri)) {
+            return 'workspace';
+        }
+        if (preg_match('#^/api/(messages|chat|context|install|actions)#', $uri)) {
+            return 'chat';
+        }
+        if (preg_match('#^/api/agents/(logs|loop|stop|start)#', $uri)) {
+            return 'agents';
+        }
+        if (str_starts_with($uri, '/api/skills')) {
+            return 'skills';
+        }
+        if (preg_match('#^/api/(setup|tools|compliance)#', $uri)) {
+            return 'setup';
+        }
+        return '';
+    }
+
+    private function requireAdmin(): array
+    {
+        $user = $this->signedInUser();
+        if (!$user || (string)($user['role'] ?? '') !== 'admin') {
+            $this->json(['error' => 'You do not have access to that.'], 403);
+            exit;
+        }
+        return $user;
+    }
+
+    private function canReviewTask(array $task): bool
+    {
+        $user = $this->signedInUser();
+        if (!$user) {
+            return false;
+        }
+        if ((string)($user['role'] ?? '') === 'admin') {
+            return true;
+        }
+        return (int)($task['assignee_user_id'] ?? 0) === (int)$user['id'];
     }
 
     private function assertJson(): void
