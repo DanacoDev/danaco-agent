@@ -31,7 +31,7 @@ action mission creates the database only. The file is database/research-<slug>.d
 
 The main agent may call mission, status, active, and brief. It answers questions about progress from status. It does not call add, next, commit, review, idea, options, or suggest. The user or the main agent creates a mission. The researcher runs the fixed passes and stays on the slug it was given. One pass is one packet. The loop calls the next pass. Do not batch. Do not call tasklist. Do not call mission, active, brief, review, options, or suggest from a pass.
 
-- On a research pass, do not read wiki/PROJECT.md and do not call action status. The packet already has the goal and requirements.
+- On a research pass, do not list the project, do not read wiki files, and do not call action status. The packet already has the goal and requirements. A local PDF named by the packet can be read with read_pdf.
 - If there is no mission, stop.
 - If there are no hypotheses yet, commit kind reflect with hypotheses set to at most three roots. The call is {"action":"commit","name":"slug","kind":"reflect","hypotheses":[{"statement":"one to four words","status":"proposed","parent_id":0}]}. A root is a short title of that direction, not a sentence. The argument name is hypotheses. Then stop.
 - Every mission runs automatically. A new idea goes straight to testing. Do not wait for Keep or Park.

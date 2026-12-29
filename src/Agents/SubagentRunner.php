@@ -8,6 +8,8 @@ class SubagentRunner
 
     private int $stepTaskId = 0;
 
+    private bool $researchPass = false;
+
     public function __construct(
         private AgentRuntime $runtime,
         private Database $db,
@@ -34,6 +36,7 @@ class SubagentRunner
         $this->capabilities->blockedInstalls = [];
         $this->capabilities->missingPython = [];
         $this->runTrace = [];
+        $this->researchPass = $agent === 'researcher' && str_contains($instruction, 'This is one research pass on this slug.');
         $this->bindStepTask($instruction);
         $stored = false;
         $user = $this->withPriorRun($projectId, $agent, "project: {$projectFolder}\n\n{$instruction}");
@@ -64,6 +67,7 @@ class SubagentRunner
             }
             $this->runTrace = [];
             $this->stepTaskId = 0;
+            $this->researchPass = false;
             $this->runtime->releaseLocalModel();
             $this->db->unlock('subagent_lock');
         }
@@ -201,7 +205,12 @@ TXT;
         if ($projectId <= 0 || !$this->db->ftpAccounts($projectId)) {
             $omit[] = 'ftp';
         }
-        $expand[] = 'wiki_memory';
+        if ($this->researchPass) {
+            $omit = array_merge($omit, ['filesystem', 'read_image', 'screenshot', 'create_pdf', 'wiki_memory', 'list_vault', 'read_vault', 'restore_file', 'tasklist', 'workflow', 'run_command', 'run_python', 'send_email', 'ftp', 'mcp', 'remember', 'sqlite_helper', 'save_note', 'download_large', 'write_article', 'humanizer', 'grammar_check', 'make_graphic', 'code_verifier']);
+            $expand[] = 'research_loop';
+        } else {
+            $expand[] = 'wiki_memory';
+        }
         if ($agent === 'writer') {
             $expand[] = 'create_pdf';
         }
@@ -237,24 +246,38 @@ TXT;
                 $identity .= "\n" . $rename;
             }
         }
-        $brief = Projects::promptContext($projectFolder);
+        $brief = $this->researchPass ? '' : Projects::promptContext($projectFolder);
         if ($brief !== '') {
             $identity .= "\n\n" . $brief;
         }
         $researchRule = match ($agent) {
-            'researcher' => ' A research mission is research_loop and one database/research-<slug>.db per question. Stay on the slug in the instruction. A new mission is created by the user or the main agent. Do not call action mission. Read the lessons before a new hypothesis. A child is one full sentence, not a short title, and does not restate a lesson, a finding, or a sibling. An idea that already has children keeps its wording. Do not change it. A later hypothesis has parent_id. A new child hangs from a testing hypothesis. A settled hypothesis gets a child only when it has a direction. A settled hypothesis has insight, and that lesson moves up the tree. That settles only that node. Every other testing branch stays testing. Do not call action active, auto, review, brief, options, or suggest. Every mission runs automatically. Judge each pass against the current goal and requirements. When the packet stage is conclude, no branch is still testing. One existing idea becomes supported or narrowed. Do not add another idea. Do not change any other idea. When the packet stage is options, commit kind options with suggested solutions or designs under that brief. Write them in plain language. They stay drafts. Do not stop because designs exist. When the packet stage is improve, add falsification queries for what is still uncertain, or a child idea if a design gap needs checking. If the packet lists suggestions, use one when it fits. A settled node stops. Every other testing branch stays testing. A parked or refuted node closes the open cards under it. A finding under it stays, and it gets no children. On a research pass, do not read wiki/PROJECT.md and do not call action status. The packet already has the goal and requirements. Call next, then commit. Do not create a wiki markdown for a finding, a source list, a hypothesis, or a phase. Do not open that database with sqlite_helper. Do not invent research1.db.',
+            'researcher' => ' A research mission is research_loop and one database/research-<slug>.db per question. Stay on the slug in the instruction. A new mission is created by the user or the main agent. Do not call action mission. Read the lessons before a new hypothesis. A child is one full sentence, not a short title, and does not restate a lesson, a finding, or a sibling. An idea that already has children keeps its wording. Do not change it. A later hypothesis has parent_id. A new child hangs from a testing hypothesis. A settled hypothesis gets a child only when it has a direction. A settled hypothesis has insight, and that lesson moves up the tree. That settles only that node. Every other testing branch stays testing. Do not call action active, auto, review, brief, options, or suggest. Every mission runs automatically. Judge each pass against the current goal and requirements. When the packet stage is conclude, no branch is still testing. One existing idea becomes supported or narrowed. Do not add another idea. Do not change any other idea. When the packet stage is options, commit kind options with suggested solutions or designs under that brief. Write them in plain language. They stay drafts. Do not stop because designs exist. When the packet stage is improve, add falsification queries for what is still uncertain, or a child idea if a design gap needs checking. If the packet lists suggestions, use one when it fits. A settled node stops. Every other testing branch stays testing. A parked or refuted node closes the open cards under it. A finding under it stays, and it gets no children. On a research pass, do not list the project, do not read wiki files, and do not call action status. The packet already has the goal and requirements. Call next, then commit. A local PDF named by the packet can be read with read_pdf. Do not create a wiki markdown for a finding, a source list, a hypothesis, or a phase. Do not open that database with sqlite_helper. Do not invent research1.db.',
             'consultant' => ' You can see research_loop. Its instructions are written out below. A new mission is created by the user or the main agent. Do not call action mission. action status answers how it is going. Do not create a task. Do not call add, next, commit, review, idea, brief, or options. Do not delete a mission. Do not create a wiki markdown for a finding, a source list, a hypothesis, or a phase. Do not open that database with sqlite_helper. Do not invent research1.db. Do not run the research packets.',
             default => '',
         };
-        $skillLead = $agent === 'consultant'
+        $skillLead = $this->researchPass
+            ? 'research_loop is written out in full.'
+            : ($agent === 'consultant'
             ? 'wiki_memory, tasklist, and research_loop are written out in full.'
-            : 'wiki_memory is written out in full.';
+            : 'wiki_memory is written out in full.');
         $taskRule = $agent === 'consultant'
             ? 'When the assignment names a task, list it with the tasklist tool first. Update the named task so its open steps match the plan. Do not delete it and create another. Delete only when the assignment says to remove that task. Each step needs a description that names the files, lists, and skills, and what to save or return. A title alone is rejected. To replace the open steps, pass replace_steps true and the full new list. Done steps stay. Do not do the research or file work unless the assignment asks for that. End with the task id and the open steps.'
             : 'You cannot create, update, or delete a task. When the instruction names a task, add a short result to it with the tasklist tool before you finish. The main agent checks that work and then updates the task.';
+        $scope = $this->researchPass
+            ? "Stay on this research pass. The packet already has the goal, requirements, and ideas. Do not list the project. Do not read wiki files, including PROJECT.md, plan.md, and NOTES.md. Do not write a wiki file. Keep the findings in research_loop. A web page or paper is fetch_url, browse_url, or arxiv read. A local PDF named by the packet can be read with read_pdf."
+            : "Stay inside {$projectFolder}/. You can read, edit, delete, and move any file there, including the wiki. Paths are relative to {$projectFolder}/. Store every project markdown file in {$projectFolder}/wiki/. The description file is wiki/PROJECT.md. It holds only the general description: what the project is, contributors, credentials, and main goals. Deep research, findings, and specific data get their own markdown file there, or a SQLite database in database/. wiki/NOTES.md is the doodle board. Small reminders and ideas for later go there with save_note, not in the description file. The task list has no backlog. An idea that is not scheduled does not get a task. {$taskRule}{$researchRule} If the task includes a previous run, that record is what you already found, wrote, or returned. Continue from it. Do not start that work over. A plan, a rule, a decision, or a conclusion from this run is written with wiki_memory before you reply. Read the matching file first. Do not wait to be asked, and do not copy the whole chat into the wiki. After a tool result says the file was written, do not write that path again unless a later tool changed the text. Then reply with the path. You may read and restore backups and trash. You cannot delete anything in those folders. When you create or cite a file, put its path alone on a line, such as wiki/NOTES.md or report.pdf. The chat adds a download button at the top right of that line. A png, jpg, gif, or webp on its own line is shown in the chat. A download over 100 MB uses download_large so the chat is not held up.";
+        $toolExample = $this->researchPass
+            ? '{"name":"research_loop","args":{"action":"next","name":"slug"}}'
+            : '{"name":"filesystem","args":{"action":"list"}}';
+        $toolMore = $this->researchPass
+            ? "<<tool>>\n{\"name\":\"arxiv\",\"args\":{\"action\":\"search\",\"query\":\"one plain search\"}}\n<<end>>\n<<tool>>\n{\"name\":\"fetch_url\",\"args\":{\"url\":\"https://example.com/paper.pdf\"}}\n<<end>>"
+            : "<<tool>>\n{\"name\":\"filesystem\",\"args\":{\"action\":\"read\",\"path\":\"wiki/NOTES.md\"}}\n<<end>>\n<<tool>>\n{\"name\":\"filesystem\",\"args\":{\"action\":\"write\",\"path\":\"wiki/NOTES.md\",\"content\":\"...\"}}\n<<end>>";
+        $wrote = $this->researchPass
+            ? 'Do not say a commit succeeded until the tool result confirms it.'
+            : 'Do not say you wrote, updated, or created a file until a tool result confirms it. Showing the planned markdown in chat is not a write. Call wiki_memory with action write, or filesystem with action write, first, then answer.';
         $rules = <<<TXT
 {$identity}
-Stay inside {$projectFolder}/. You can read, edit, delete, and move any file there, including the wiki. Paths are relative to {$projectFolder}/. Store every project markdown file in {$projectFolder}/wiki/. The description file is wiki/PROJECT.md. It holds only the general description: what the project is, contributors, credentials, and main goals. Deep research, findings, and specific data get their own markdown file there, or a SQLite database in database/. wiki/NOTES.md is the doodle board. Small reminders and ideas for later go there with save_note, not in the description file. The task list has no backlog. An idea that is not scheduled does not get a task. {$taskRule}{$researchRule} If the task includes a previous run, that record is what you already found, wrote, or returned. Continue from it. Do not start that work over. A plan, a rule, a decision, or a conclusion from this run is written with wiki_memory before you reply. Read the matching file first. Do not wait to be asked, and do not copy the whole chat into the wiki. After a tool result says the file was written, do not write that path again unless a later tool changed the text. Then reply with the path. You may read and restore backups and trash. You cannot delete anything in those folders. When you create or cite a file, put its path alone on a line, such as wiki/NOTES.md or report.pdf. The chat adds a download button at the top right of that line. A png, jpg, gif, or webp on its own line is shown in the chat. A download over 100 MB uses download_large so the chat is not held up.
+{$scope}
 
 Do not install software or dependencies. If something is missing, say what it is and stop. The main agent asks the user and installs it.
 
@@ -262,15 +285,10 @@ Never create or replace a skill unless the instruction from the main agent expli
 
 When you need a tool, emit exactly this and stop so the system can run it. Put nothing after <<end>> in the same turn:
 <<tool>>
-{"name":"filesystem","args":{"action":"list"}}
+{$toolExample}
 <<end>>
 Other correct examples:
-<<tool>>
-{"name":"filesystem","args":{"action":"read","path":"wiki/NOTES.md"}}
-<<end>>
-<<tool>>
-{"name":"filesystem","args":{"action":"write","path":"wiki/NOTES.md","content":"..."}}
-<<end>>
+{$toolMore}
 Never invent another call format. These do nothing:
 : filesystem
 : delete
@@ -280,11 +298,11 @@ filesystem
 <delegate><agent>writer</agent></delegate>
 Naming a tool in a list or sentence does nothing. Only the <<tool>> ... <<end>> block runs it.
 Do not print a tool call in the reply. Do not write a tool name followed by a JSON object. Draft XML such as <delegate> is thinking, not something the user should read.
-Do not say you wrote, updated, or created a file until a tool result confirms it. Showing the planned markdown in chat is not a write. Call wiki_memory with action write, or filesystem with action write, first, then answer.
+{$wrote}
 
 These are the skills at your disposal. {$skillLead} Each other line is the description and the arguments. After a skill is called, its instructions are added here and stay while that call is still in this chat.
 TXT;
-        if ($this->db->fullSystemControl()) {
+        if ($this->db->fullSystemControl() && !$this->researchPass) {
             $rules .= "\nFull system control is on. You may use sudo, and a path that starts with / can read or change any file on this computer. Prefer {$projectFolder}/ unless the task needs something outside it. Python still runs through run_python and stays inside the project.\n";
         }
         $tail = Prompts::forAgent($agent) . "\n\n" . $rules . "\n" . $catalog;
@@ -949,6 +967,11 @@ TXT;
         if ($agent !== 'researcher') {
             unset($tools['yahoo_finance']);
             unset($tools['arxiv']);
+        }
+        if ($this->researchPass) {
+            foreach (['filesystem', 'list_files', 'read_file', 'write_file', 'delete_file', 'move_file', 'read_image', 'screenshot', 'create_pdf', 'wiki_memory', 'wiki_search', 'wiki_write', 'list_vault', 'read_vault', 'restore_file', 'tasklist', 'kanban', 'task_breakdown', 'workflow', 'run_command', 'run_python', 'send_email', 'ftp', 'mcp', 'remember', 'sqlite_helper', 'save_note', 'download_large'] as $name) {
+                unset($tools[$name]);
+            }
         }
         foreach (array_keys($tools) as $name) {
             if (!$this->skills->offered($name)) {

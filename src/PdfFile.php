@@ -9,10 +9,13 @@ class PdfFile
             throw new RuntimeException('Name a .pdf file.');
         }
         $text = self::extract($file['bytes']);
-        if (self::thin($text)) {
+        $poppler = '';
+        if (!self::readable($text)) {
             $poppler = self::popplerText($file['bytes']);
-            if (!self::thin($poppler)) {
+            if (self::readable($poppler)) {
                 $text = $poppler;
+            } elseif (!self::readable($text)) {
+                $text = '';
             }
         }
         if (!self::thin($text)) {
@@ -41,20 +44,16 @@ class PdfFile
             }
             $pdf = substr($pdf, $at);
         }
+        $poppler = self::popplerText($pdf);
+        if (self::readable($poppler)) {
+            return trim($poppler);
+        }
         try {
             $text = self::extract($pdf);
         } catch (RuntimeException $e) {
             $text = '';
         }
-        if (self::thin($text)) {
-            $poppler = self::popplerText($pdf);
-            if (!self::thin($poppler)) {
-                $text = $poppler;
-            } elseif (trim($text) === '' && trim($poppler) !== '') {
-                $text = $poppler;
-            }
-        }
-        return trim($text);
+        return self::readable($text) ? trim($text) : '';
     }
 
     public static function writeProject(SafetyInterceptor $safety, string $folder, string $path, string $text): string
@@ -1068,6 +1067,27 @@ class PdfFile
     {
         $letters = preg_replace('/[^\p{L}\p{N}]+/u', '', $text) ?? '';
         return strlen($letters) < 40;
+    }
+
+    private static function readable(string $text): bool
+    {
+        $text = trim($text);
+        if ($text === '' || self::thin($text)) {
+            return false;
+        }
+        $compact = preg_replace('/\s+/u', '', $text) ?? '';
+        $letters = preg_replace('/[^\p{L}\p{N}]+/u', '', $text) ?? '';
+        if ($compact === '' || (strlen($letters) / strlen($compact)) < 0.7) {
+            return false;
+        }
+        $words = preg_split('/[^\p{L}]+/u', $text) ?: [];
+        $good = 0;
+        foreach ($words as $word) {
+            if (strlen($word) >= 3) {
+                $good++;
+            }
+        }
+        return $good >= 8;
     }
 
     private static function popplerText(string $pdf): string
