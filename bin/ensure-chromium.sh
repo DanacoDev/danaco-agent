@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install a real browser for screenshots and the headless browser, and poppler for scanned PDFs.
+# Install a real browser for screenshots and the headless browser, and poppler for PDF text and scanned PDFs.
 # A snap build does not count: systemd cannot start it. Exit 10 when something was installed, 0 when both were already present.
 set -euo pipefail
 
@@ -70,6 +70,14 @@ run_root() {
 
 have_pdftoppm() {
   command -v pdftoppm >/dev/null 2>&1 || command -v pdftocairo >/dev/null 2>&1
+}
+
+have_pdftotext() {
+  command -v pdftotext >/dev/null 2>&1
+}
+
+have_pdf_tools() {
+  have_pdftotext && have_pdftoppm
 }
 
 browser_url() {
@@ -229,7 +237,7 @@ need_pdf=0
 if ! real_browser; then
   need_chrome=1
 fi
-if ! have_pdftoppm; then
+if ! have_pdf_tools; then
   need_pdf=1
 fi
 if [[ "$need_chrome" -eq 0 && "$need_pdf" -eq 0 ]]; then
@@ -242,7 +250,7 @@ if [[ "$os" == "Linux" ]] && command -v apt-get >/dev/null 2>&1; then
     echo "A headless browser that this service can start is missing."
   fi
   if [[ "$need_pdf" -eq 1 ]]; then
-    echo "poppler-utils is missing. Scanned PDFs need it."
+    echo "poppler-utils is missing. PDF papers and scanned PDFs need it."
   fi
   export DEBIAN_FRONTEND=noninteractive
   if ! run_root apt-get update; then
@@ -268,11 +276,11 @@ if [[ "$os" == "Linux" ]] && command -v apt-get >/dev/null 2>&1; then
     echo "The headless browser is still missing." >&2
     exit 1
   fi
-  if [[ "$need_pdf" -eq 1 ]] && ! have_pdftoppm; then
+  if [[ "$need_pdf" -eq 1 ]] && ! have_pdf_tools; then
     echo "poppler-utils is still missing. On Ubuntu, run: sudo apt-get install -y poppler-utils" >&2
     exit 1
   fi
-  echo "Installed the packages screenshots, the headless browser, and scanned PDFs need."
+  echo "Installed the packages screenshots, the headless browser, and PDF reading need."
   exit 10
 fi
 
@@ -281,7 +289,7 @@ if [[ "$os" == "Linux" ]] && command -v dnf >/dev/null 2>&1; then
     echo "Chromium is missing. Screenshots and the headless browser need it."
   fi
   if [[ "$need_pdf" -eq 1 ]]; then
-    echo "poppler-utils is missing. Scanned PDFs need it."
+    echo "poppler-utils is missing. PDF papers and scanned PDFs need it."
   fi
   packages=()
   [[ "$need_chrome" -eq 1 ]] && packages+=(chromium liberation-fonts)
@@ -301,7 +309,7 @@ if [[ "$os" == "Linux" ]] && command -v pacman >/dev/null 2>&1; then
     echo "Chromium is missing. Screenshots and the headless browser need it."
   fi
   if [[ "$need_pdf" -eq 1 ]]; then
-    echo "poppler-utils is missing. Scanned PDFs need it."
+    echo "poppler-utils is missing. PDF papers and scanned PDFs need it."
   fi
   packages=()
   [[ "$need_chrome" -eq 1 ]] && packages+=(chromium ttf-liberation)
@@ -319,7 +327,7 @@ fi
 if [[ "$need_chrome" -eq 1 && "$os" == "Linux" ]]; then
   download_headless || exit 1
   if [[ "$need_pdf" -eq 1 ]]; then
-    echo "poppler-utils is missing. Scanned PDFs need it." >&2
+    echo "poppler-utils is missing. PDF papers and scanned PDFs need it." >&2
   fi
   exit 10
 fi
@@ -327,10 +335,10 @@ if [[ "$need_chrome" -eq 1 ]]; then
   echo "Chromium is missing. Screenshots and the headless browser need it." >&2
 fi
 if [[ "$need_pdf" -eq 1 ]]; then
-  echo "poppler-utils is missing. Scanned PDFs need it." >&2
+  echo "poppler-utils is missing. PDF papers and scanned PDFs need it." >&2
 fi
 if [[ "$os" == "Darwin" ]]; then
-  echo "Linux installs these with the agent. On this Mac, install Google Chrome or Chromium. A scanned PDF is read with Quick Look until poppler is installed." >&2
+  echo "Linux installs these with the agent. On this Mac, install Google Chrome or Chromium. A PDF is read with pdftotext, and a scanned PDF with Quick Look, until poppler is installed." >&2
   exit 0
 fi
 echo "Install Chromium and poppler-utils with this system's package manager, then run this again." >&2
