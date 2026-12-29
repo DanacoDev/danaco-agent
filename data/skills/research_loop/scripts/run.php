@@ -67,6 +67,7 @@ if ($action === 'idea') {
     research_idea($db, $slug, $args);
 }
 if ($action === 'board') {
+    research_quiesce_parked($db);
     research_out(research_board($db, $slug));
 }
 if ($action === 'read') {
@@ -87,6 +88,7 @@ if ($action === 'options') {
 if ($action === 'suggest') {
     research_suggest($db, $slug, $args);
 }
+research_quiesce_parked($db);
 $view = research_status_view($db);
 unset($view['lines'], $view['open_contradictions']);
 research_out(['name' => $slug, 'message' => research_status_text($db, $slug), 'view' => $view]);
@@ -102,6 +104,34 @@ function research_options_list(PDO $db): array
     $meta = research_meta($db);
     $decoded = json_decode((string)($meta['options'] ?? ''), true);
     return is_array($decoded) ? $decoded : [];
+}
+
+function research_live_options(PDO $db): array
+{
+    $lessons = $db->query("SELECT statement FROM hypotheses WHERE status IN ('refuted', 'parked')")->fetchAll(PDO::FETCH_ASSOC);
+    $out = [];
+    foreach (research_options_list($db) as $option) {
+        if (!is_array($option) || research_option_ruled_out($option, $lessons)) {
+            continue;
+        }
+        $out[] = $option;
+    }
+    return $out;
+}
+
+function research_option_ruled_out(array $option, array $lessons): bool
+{
+    $weak = ['energy', 'effect', 'method', 'design', 'small', 'scale', 'compact', 'using', 'based', 'could', 'might', 'would', 'their', 'which', 'where', 'there', 'these', 'those', 'about', 'after', 'before', 'under', 'while', 'point', 'provide', 'fusion', 'novel', 'prototype'];
+    $titleWords = research_words((string)($option['title'] ?? ''));
+    foreach ($lessons as $lesson) {
+        $lessonWords = research_words((string)($lesson['statement'] ?? ''));
+        foreach (array_intersect($titleWords, $lessonWords) as $word) {
+            if (strlen($word) >= 6 && !in_array($word, $weak, true)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 function research_clear_options(PDO $db): void
@@ -133,7 +163,7 @@ function research_clear_suggestions(PDO $db): void
 
 function research_designs_stale(PDO $db): bool
 {
-    if (research_options_list($db) === []) {
+    if (research_live_options($db) === []) {
         return false;
     }
     $view = research_status_view($db);
@@ -151,7 +181,7 @@ function research_designs_stale(PDO $db): bool
 
 function research_improve_due(PDO $db): bool
 {
-    if (research_options_list($db) === []) {
+    if (research_live_options($db) === []) {
         return false;
     }
     $view = research_status_view($db);
@@ -172,7 +202,7 @@ function research_improve_due(PDO $db): bool
 
 function research_options_due(PDO $db): bool
 {
-    if (research_options_list($db) !== []) {
+    if (research_live_options($db) !== []) {
         return research_designs_stale($db);
     }
     $view = research_status_view($db);
@@ -252,6 +282,17 @@ function research_normalize_options($raw): array
 function research_commit_options(PDO $db, array $args): array
 {
     $options = research_normalize_options($args['options'] ?? $args['items'] ?? null);
+    $lessons = $db->query("SELECT statement FROM hypotheses WHERE status IN ('refuted', 'parked')")->fetchAll(PDO::FETCH_ASSOC);
+    $kept = [];
+    foreach ($options as $option) {
+        if (!research_option_ruled_out($option, $lessons)) {
+            $kept[] = $option;
+        }
+    }
+    if ($kept === []) {
+        throw new InvalidArgumentException('Those designs rest on a refuted or parked idea. Suggest a design that still meets the brief.');
+    }
+    $options = $kept;
     $cycle = (int)research_meta($db)['cycle'];
     $db->prepare('UPDATE meta SET options = ?, options_state = ?, options_note = ?, options_cycle = ? WHERE id = 1')
         ->execute([json_encode($options, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'draft', '', $cycle]);
@@ -314,7 +355,7 @@ function research_restart(PDO $db, string $slug, array $row): void
     $id = (int)$row['id'];
     $blocked = research_ancestor_parked(research_hypothesis_index($db), $id);
     if ($blocked > 0) {
-        research_out(['message' => 'Hypothesis #' . $id . ' is under parked #' . $blocked . '. Continue that one first.'], 1);
+        research_out(['message' => 'Hypothesis #' . $id . ' is under a closed idea #' . $blocked . '. Continue that one first.'], 1);
     }
     $db->prepare("UPDATE hypotheses SET status = 'testing', needs_review = 0, direction = '' WHERE id = ?")->execute([$id]);
     $closed = research_park_descendants($db, $id);
@@ -338,8 +379,8 @@ function research_options(PDO $db, string $slug, array $args): void
 {
     research_out([
         'name' => $slug,
-        'options_state' => research_options_list($db) === [] ? '' : 'draft',
-        'options' => research_options_list($db),
+        'options_state' => research_live_options($db) === [] ? '' : 'draft',
+        'options' => research_live_options($db),
         'message' => 'Suggested designs stay drafts. Work continues until the mission is turned off.',
         'view' => research_status_view($db),
     ]);
@@ -784,7 +825,7 @@ function research_review(PDO $db, string $slug, array $args): void
         $reopen = $decision === 'testing' || ($note !== '' && (string)$row['status'] === 'parked');
         $steer = $note !== '' && $note !== trim((string)$row['direction']);
         if ($reopen || $steer) {
-            research_out(['message' => 'Hypothesis #' . $id . ' is under parked #' . $blocked . '. Continue that one first. A finding there stays, and it gets no children.'], 1);
+            research_out(['message' => 'Hypothesis #' . $id . ' is under a closed idea #' . $blocked . '. Continue that one first. A finding there stays, and it gets no children.'], 1);
         }
     }
     if ($decision === '' && $note !== '' && (string)$row['status'] === 'parked') {
@@ -852,9 +893,9 @@ function research_idea(PDO $db, string $slug, array $args): void
         }
         $index = research_hypothesis_index($db);
         $index[$parentId] = $parent;
-        $blocked = (string)$parent['status'] === 'parked' ? $parentId : research_ancestor_parked($index, $parentId);
+        $blocked = in_array((string)$parent['status'], ['parked', 'refuted'], true) ? $parentId : research_ancestor_parked($index, $parentId);
         if ($blocked > 0) {
-            research_out(['message' => 'Hypothesis #' . $blocked . ' is parked. It closes the open cards under it. A finding there stays, and it gets no children.'], 1);
+            research_out(['message' => 'Hypothesis #' . $blocked . ' is closed. It closes the open cards under it. A finding there stays, and it gets no children.'], 1);
         }
     }
     $db->prepare('INSERT INTO hypotheses (statement, status, confidence, claim_ids, falsification, needs_review, parent_id, insight, direction, inherited) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)')
@@ -1196,9 +1237,9 @@ function research_commit_reflect(PDO $db, array $args): array
                 $parentStatus = (string)$parent['status'];
                 $parentDirected = trim((string)$parent['direction']) !== '';
                 $index = research_hypothesis_index($db);
-                $blocked = $parentStatus === 'parked' ? $parentId : research_ancestor_parked($index, $parentId);
+                $blocked = in_array($parentStatus, ['parked', 'refuted'], true) ? $parentId : research_ancestor_parked($index, $parentId);
                 if ($blocked > 0) {
-                    throw new InvalidArgumentException('A parked hypothesis closes the open cards under it. A finding there stays, and it gets no children.');
+                    throw new InvalidArgumentException('A parked or refuted hypothesis closes the open cards under it. A finding there stays, and it gets no children.');
                 }
                 $directedSettle = $parentDirected && in_array($parentStatus, ['supported', 'narrowed', 'refuted'], true);
                 if ($parentStatus !== 'testing' && !$directedSettle) {
@@ -1252,7 +1293,7 @@ function research_commit_reflect(PDO $db, array $args): array
         if ($status !== (string)$current['status']) {
             $judged++;
         }
-        if ($auto && $status === 'parked' && (string)$current['status'] !== 'parked') {
+        if ($auto && in_array($status, ['parked', 'refuted'], true) && (string)$current['status'] !== $status) {
             research_park_branch($db, $id);
         }
     }
@@ -1487,7 +1528,7 @@ function research_status_text(PDO $db, string $slug): string
     }
     $lines[] = 'Switch: ' . (!empty($view['active']) ? 'on' : 'off');
     $lines[] = 'automatic';
-    $designs = research_options_list($db);
+    $designs = research_live_options($db);
     if ($designs !== []) {
         $lines[] = 'Suggested designs, still drafts:';
         foreach ($designs as $design) {
@@ -2167,12 +2208,12 @@ function research_board(PDO $db, string $slug): array
         }
     }
     $auto = true;
-    $optionsState = research_options_list($db) === [] ? '' : 'draft';
+    $optionsState = research_live_options($db) === [] ? '' : 'draft';
     $closed = false;
     $waiting = false;
     $pendingReflect = (int)research_meta($db)['ingest_since_reflect'] > 0 || research_search_due($db);
     $idle = false;
-    if (!empty($view['active']) && (int)$view['hypotheses'] > 0 && (int)$view['testing'] === 0 && (int)$view['proposed'] === 0 && (int)$view['ingest'] === 0 && (int)$view['reevaluate'] === 0 && research_options_list($db) === [] && research_suggestions_list($db) === [] && !$pendingReflect && !research_auto_conclude($db) && !research_options_due($db)) {
+    if (!empty($view['active']) && (int)$view['hypotheses'] > 0 && (int)$view['testing'] === 0 && (int)$view['proposed'] === 0 && (int)$view['ingest'] === 0 && (int)$view['reevaluate'] === 0 && research_live_options($db) === [] && research_suggestions_list($db) === [] && !$pendingReflect && !research_auto_conclude($db) && !research_options_due($db)) {
         $idle = true;
     }
     if (research_suggestions_list($db) !== [] || research_improve_due($db) || research_options_due($db)) {
@@ -2204,7 +2245,7 @@ function research_board(PDO $db, string $slug): array
         'waiting' => $waiting,
         'idle' => $idle,
         'options_state' => $optionsState,
-        'options' => research_options_list($db),
+        'options' => research_live_options($db),
         'options_note' => (string)(research_meta($db)['options_note'] ?? ''),
         'options_snapshot' => research_options_snapshot($nodes),
         'suggestions' => research_suggestions_list($db),
@@ -2247,7 +2288,7 @@ function research_options_packet(PDO $db, string $slug): array
         'scope' => (string)$meta['scope'],
         'hypotheses' => research_tree_lines(research_status_view($db)['lines']),
         'constraints' => research_constraints($db),
-        'options' => research_options_list($db),
+        'options' => research_live_options($db),
         'message' => 'The brief can be answered. Call commit once with kind options. Each item is a suggested solution or design under the current goal and requirements. Write title and fit in plain language. Pass title, fit, cost, and uncertain. These stay drafts. Do not add a hypothesis. Then stop. {"action":"commit","name":"' . $slug . '","kind":"options","options":[{"title":"one design","fit":"how it meets the brief","cost":"what it needs","uncertain":"what is still open"}]}',
     ];
 }
@@ -2262,7 +2303,7 @@ function research_improve_packet(PDO $db, string $slug): array
         'scope' => (string)$meta['scope'],
         'hypotheses' => research_tree_lines(research_status_view($db)['lines']),
         'constraints' => research_constraints($db),
-        'options' => research_options_list($db),
+        'options' => research_live_options($db),
         'message' => 'The suggested designs are still drafts. Call commit once. Add up to five falsification queries for what is still uncertain, or a child idea if a design gap needs checking. If you only add queries, pass hypotheses as an empty list. Do not treat the designs as final. Then stop. {"action":"commit","name":"' . $slug . '","kind":"reflect","hypotheses":[],"queries":["one plain search"]}',
     ];
 }
@@ -2347,7 +2388,7 @@ function research_ancestor_parked(array $byId, int $id): int
     $cursor = isset($byId[$id]) ? (int)$byId[$id]['parent_id'] : 0;
     $guard = 0;
     while ($cursor > 0 && isset($byId[$cursor]) && $guard < 40) {
-        if ((string)$byId[$cursor]['status'] === 'parked') {
+        if (in_array((string)$byId[$cursor]['status'], ['parked', 'refuted'], true)) {
             return $cursor;
         }
         $cursor = (int)$byId[$cursor]['parent_id'];

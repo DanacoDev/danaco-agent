@@ -625,6 +625,7 @@
           const board = this.researchBoard;
           if (!board) return [];
           if (Array.isArray(board.options) && board.options.length) return board.options;
+          if (board.options_state === 'draft') return [];
           return Array.isArray(board.options_snapshot) ? board.options_snapshot : [];
         },
         researchMap() {
@@ -711,7 +712,7 @@
           return !!(board && (board.active || board.running));
         },
         researchLatestFinding() {
-          const nodes = this.researchNodes.filter((node) => String(node.insight || '').trim() !== '');
+          const nodes = this.researchNodes.filter((node) => ['supported', 'narrowed', 'refuted'].includes(node.status) && String(node.insight || '').trim() !== '');
           if (!nodes.length) return '';
           nodes.sort((a, b) => Number(b.id) - Number(a.id));
           const text = String(nodes[0].insight || '').replace(/#\d+\s*/g, '').trim();
@@ -737,11 +738,9 @@
           if (!board.active && !board.running) {
             return this.researchBranches.length ? 'Stopped. Suggested designs stay as drafts until work starts again.' : 'Start the mission to look for solutions.';
           }
-          const checking = this.researchNodes.find((node) => node.status === 'testing');
-          if (checking) return 'Working. Checking: ' + checking.statement;
-          if (this.researchOptionCards.length) return 'Working. Improving the current designs.';
-          if (board.phase === 'ideate') return 'Working. The next pass will add ideas.';
           if (board.phase === 'test') return 'Working. Reading sources.';
+          if (this.researchOptionCards.length && !this.researchNodes.some((node) => node.status === 'testing')) return 'Working. Improving the current designs.';
+          if (board.phase === 'ideate') return 'Working. Judging the current ideas.';
           if (board.running) return 'Working.';
           return 'Starting.';
         }
