@@ -277,12 +277,12 @@ function research_options(PDO $db, string $slug, array $args): void
         research_out(['message' => 'No finished options are waiting.'], 1);
     }
     if ($decision === 'accept') {
-        $db->prepare("UPDATE meta SET options_state = 'accepted', active = 0 WHERE id = 1")->execute();
+        $db->prepare("UPDATE meta SET options_state = 'accepted' WHERE id = 1")->execute();
         research_out([
             'name' => $slug,
             'options_state' => 'accepted',
             'options' => research_options_list($db),
-            'message' => 'The finished options are accepted. The mission is paused.',
+            'message' => 'The finished options are accepted. Change the brief if the budget or requirements should change. Research continues after that.',
         ]);
     }
     if (strlen($note) > 1000) {
@@ -458,7 +458,7 @@ function research_next(PDO $db, string $slug): void
             'name' => $slug,
             'stage' => 'awaiting',
             'message' => $optionsState === 'accepted'
-                ? 'The finished options are accepted. Stop. Do not add a hypothesis. Do not turn the mission off.'
+                ? 'The finished options are accepted. Stop. Do not add a hypothesis. Wait until the brief changes or the options are sent back.'
                 : 'Finished options are waiting for review. Stop. Do not add a hypothesis. Do not turn the mission off.',
             'options' => research_options_list($db),
             'view' => $view,

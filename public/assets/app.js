@@ -758,11 +758,15 @@
           if (this.researchDash === 'results') return groups.results;
           return groups.testing.concat(groups.parked);
         },
+        researchCanReport() {
+          if (!this.researchBoard) return false;
+          return this.researchGroups.conclusions.length > 0 || this.researchOptionCards.length > 0 || this.researchGroups.results.length > 0;
+        },
         researchProgress() {
           const board = this.researchBoard;
           if (!board) return '';
           const groups = this.researchGroups;
-          if (board.options_state === 'accepted') return 'Holding accepted options.';
+          if (board.options_state === 'accepted') return 'Accepted. Edit the brief if the budget or requirements should change, then research continues.';
           if (board.options_state === 'proposed') return 'Waiting for you to review the proposed options.';
           if (!board.active && !board.running) {
             return this.researchNodes.length ? 'This mission is off.' : 'Start the mission to propose the first ideas.';
@@ -1212,6 +1216,14 @@
             });
             this.researchBriefOpen = false;
             await this.loadResearchBoard();
+            if (this.researchBoard && !this.researchBoard.active && this.researchSlug) {
+              await this.api('/api/research/run', {
+                method: 'POST',
+                body: { project_id: this.projectId, name: this.researchSlug }
+              });
+              this.researchPoll = 0;
+              await this.loadResearch();
+            }
           } catch (error) {
             this.researchError = error.message;
           } finally {
@@ -1232,24 +1244,12 @@
               body: { project_id: this.projectId, name: this.researchSlug, decision: decision, note: note }
             });
             await this.loadResearch();
+            if (decision === 'accept') this.editResearchBrief();
           } catch (error) {
             this.researchError = error.message;
           } finally {
             this.researchBusy = false;
           }
-        },
-        async writeResearchOptions() {
-          const board = this.researchBoard;
-          const options = this.researchOptionCards;
-          if (!board || !options.length || !this.researchSlug) return;
-          const title = String(board.title || board.name || this.researchSlug);
-          const lines = options.map((option, index) => (index + 1) + '. ' + option.title + ': ' + option.fit + (option.cost ? ' Cost: ' + option.cost : '') + (option.uncertain ? ' Still open: ' + option.uncertain : ''));
-          const message = 'Write up the current options for the research mission "' + title + '".\n\nThe mission slug is ' + this.researchSlug + '. Read it with research_loop before you write. Cover the goal, the requirements, and these options:\n\n' + lines.join('\n') + '\n\nSave the write-up as a PDF in this project.';
-          if (this.tab !== 'chat') this.setTab('chat');
-          this.draft = message;
-          this.fitComposer();
-          if (this.chatLocked) return;
-          await this.send();
         },
         async stopResearch() {
           if (this.researchBusy || !this.researchSlug) return;
@@ -1325,11 +1325,10 @@
         },
         async createResearchReport() {
           const board = this.researchBoard;
-          const conclusions = this.researchGroups.conclusions;
-          if (!board || !conclusions.length || !this.researchSlug) return;
+          if (!board || !this.researchCanReport || !this.researchSlug) return;
           const title = String(board.title || board.name || this.researchSlug);
           const slug = String(this.researchSlug);
-          const message = 'Write a report that summarizes all the findings in this project, from the research mission "' + title + '".\n\nThe mission slug is ' + slug + '. Read it with research_loop before you write. Cover the goal, the requirements, and every conclusion that held up.\n\nSave the report as a PDF in this project.';
+          const message = 'Write a report of the main results and designs for the research mission "' + title + '".\n\nThe mission slug is ' + slug + '. Read it with research_loop before you write. Cover the goal, the requirements, every conclusion that held up, the finished options or designs, and what was ruled out.\n\nSave the report as a PDF in this project.';
           if (this.tab !== 'chat') this.setTab('chat');
           this.draft = message;
           this.fitComposer();

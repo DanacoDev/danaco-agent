@@ -562,7 +562,6 @@ header('X-Danaco: 1');
                     <button class="btn btn-gold" type="button" :disabled="researchBusy" @click="decideResearchOptions('accept')">Accept</button>
                     <button class="btn" type="button" :disabled="researchBusy" @click="decideResearchOptions('sendback')">Send back</button>
                   </div>
-                  <button class="btn" type="button" :disabled="researchBusy" @click="writeResearchOptions">Write up</button>
                 </div>
                 <div class="research-progress">
                   <span>{{ researchProgress }}</span>
@@ -571,7 +570,7 @@ header('X-Danaco: 1');
                   <button v-for="item in researchDashTabs" :key="item.id" type="button" :class="{ active: researchDash === item.id }" @click="researchDash = item.id">
                     {{ item.label }}<span class="count">{{ item.count }}</span>
                   </button>
-                  <button v-if="researchDash === 'conclusions' && researchGroups.conclusions.length" class="btn btn-gold research-report" type="button" @click="createResearchReport">Create report</button>
+                  <button v-if="researchCanReport" class="btn btn-gold research-report" type="button" @click="createResearchReport">Create report</button>
                 </div>
                 <div class="research-cards" v-memo="[researchBoard, researchDash, researchEditId, researchEditText, researchBusy]">
                   <p v-if="!researchDashItems.length" class="muted">{{ researchDashEmpty() }}</p>
