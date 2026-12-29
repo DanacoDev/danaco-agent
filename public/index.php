@@ -560,26 +560,39 @@ header('X-Danaco: 1');
                     </div>
                   </div>
                 </div>
-                <div class="research-options panel" v-if="researchOptionCards.length">
-                  <p class="research-answer">Suggested solutions and designs</p>
-                  <p class="muted">These are drafts. They keep changing while work is on.</p>
-                  <article v-for="(option, index) in researchOptionCards" :key="index" class="research-option">
-                    <h3>{{ option.title }}</h3>
-                    <p>{{ option.fit }}</p>
-                    <p v-if="option.cost" class="muted">Needs: {{ option.cost }}</p>
-                    <p v-if="option.uncertain" class="muted">Still open: {{ option.uncertain }}</p>
-                  </article>
+                <div class="research-dash">
+                  <button type="button" :class="{ active: researchPane === 'branches' }" @click="researchPane = 'branches'">Branches</button>
+                  <button type="button" :class="{ active: researchPane === 'thinking' }" @click="researchPane = 'thinking'">Thinking</button>
                 </div>
-                <div class="research-cards" v-memo="[researchBoard]">
-                  <p v-if="!researchBranches.length" class="muted">No branches yet. Start the mission to open the first directions.</p>
-                  <article v-for="branch in researchBranches" :key="branch.id" class="research-card panel">
-                    <h3>{{ branch.title }}</h3>
-                    <p v-if="branch.summary">{{ branch.summary }}</p>
-                    <p v-if="branch.checking" class="muted">Checking: {{ branch.checking }}</p>
-                    <p v-if="branch.held" class="muted">Held up: {{ branch.held }}</p>
-                    <p v-if="branch.ruled" class="muted">Ruled out: {{ branch.ruled }}</p>
+                <div v-if="researchPane === 'thinking'" class="research-thinking">
+                  <article v-for="(note, index) in researchThinkingNotes" :key="note.created_at + '-' + index" class="research-thinking-note panel">
+                    <p v-if="note.created_at" class="muted">{{ note.created_at }}</p>
+                    <pre>{{ note.text }}</pre>
                   </article>
+                  <p v-if="!researchThinkingNotes.length" class="muted">No thinking recorded for this mission yet.</p>
                 </div>
+                <template v-else>
+                  <div class="research-options panel" v-if="researchOptionCards.length">
+                    <p class="research-answer">Suggested solutions and designs</p>
+                    <p class="muted">These are drafts. They keep changing while work is on.</p>
+                    <article v-for="(option, index) in researchOptionCards" :key="index" class="research-option">
+                      <h3>{{ option.title }}</h3>
+                      <p>{{ option.fit }}</p>
+                      <p v-if="option.cost" class="muted">Needs: {{ option.cost }}</p>
+                      <p v-if="option.uncertain" class="muted">Still open: {{ option.uncertain }}</p>
+                    </article>
+                  </div>
+                  <div class="research-cards" v-memo="[researchBoard]">
+                    <p v-if="!researchBranches.length" class="muted">No branches yet. Start the mission to open the first directions.</p>
+                    <article v-for="branch in researchBranches" :key="branch.id" class="research-card panel">
+                      <h3>{{ branch.title }}</h3>
+                      <p v-if="branch.summary">{{ branch.summary }}</p>
+                      <p v-if="branch.checking" class="muted">Checking: {{ branch.checking }}</p>
+                      <p v-if="branch.held" class="muted">Held up: {{ branch.held }}</p>
+                      <p v-if="branch.ruled" class="muted">Ruled out: {{ branch.ruled }}</p>
+                    </article>
+                  </div>
+                </template>
               </div>
             </div>
             <p v-else-if="!researchMissions.length" class="empty">No mission yet.</p>
@@ -1391,7 +1404,7 @@ header('X-Danaco: 1');
               <p v-if="systemControlMessage" :class="systemControlError ? 'form-error' : 'form-ok'">{{ systemControlMessage }}</p>
             </form>
             <div class="setup-box" v-if="isAdmin()">
-              <h3>Team</h3>
+              <h3>Users</h3>
               <p class="hint">Admin can do everything. Other people get the tabs you tick.</p>
               <article v-for="person in users" :key="'user'+person.id" class="team-person">
                 <strong>{{ person.name }}</strong>

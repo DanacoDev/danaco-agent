@@ -919,6 +919,13 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
   margin-left: auto; padding: 8px 14px; border: 0; border-radius: 12px;
   background: var(--gold); color: var(--gold-ink); font-weight: 650;
 }
+.research-thinking { display: flex; flex-direction: column; gap: 10px; }
+.research-thinking-note { padding: 12px 14px; min-height: 0; }
+.research-thinking-note .muted { margin: 0 0 8px; font-size: 0.78rem; }
+.research-thinking-note pre {
+  margin: 0; white-space: pre-wrap; word-break: break-word;
+  font: inherit; color: var(--text);
+}
 .research-cards { display: flex; flex-direction: column; gap: 10px; }
 .research-card { position: relative; padding: 12px 14px; min-height: 0; }
 .research-card.is-answer { border-color: var(--ok); }

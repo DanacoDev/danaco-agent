@@ -194,6 +194,7 @@
           researchFormOpen: false,
           researchTreeOpen: false,
           researchDash: 'ideas',
+          researchPane: 'branches',
           researchForm: { title: '', question: '', limits: '' },
           researchBriefOpen: false,
           researchBriefQuestion: '',
@@ -716,6 +717,10 @@
           const text = String(nodes[0].insight || '').replace(/#\d+\s*/g, '').trim();
           return text.length > 220 ? text.slice(0, 217) + '...' : text;
         },
+        researchThinkingNotes() {
+          const notes = (this.researchBoard && this.researchBoard.latest_thinking) || [];
+          return Array.isArray(notes) ? notes.filter((note) => note && String(note.text || '').trim() !== '') : [];
+        },
         researchLatestPass() {
           const raw = String((this.researchBoard && this.researchBoard.latest_pass) || '').trim();
           if (!raw) return '';
@@ -1097,6 +1102,7 @@
           this.researchSelected = 0;
           this.researchDirection = '';
           this.researchDash = 'ideas';
+          this.researchPane = 'branches';
           this.researchBriefOpen = false;
           await this.loadResearchBoard();
         },

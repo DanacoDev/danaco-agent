@@ -356,6 +356,7 @@ class Api
         }
         $payload['running'] = $this->researchRunning($projectId, $slug);
         $payload['latest_pass'] = $this->researchLatestPass($projectId, $slug);
+        $payload['latest_thinking'] = $this->researchLatestThinking($projectId, $slug, !empty($payload['active']) || !empty($payload['running']));
         $this->json($payload);
     }
 
@@ -373,6 +374,34 @@ class Api
             }
         }
         return '';
+    }
+
+    private function researchLatestThinking(int $projectId, string $slug, bool $current): array
+    {
+        $logs = $this->db->logs(0, 'researcher', $projectId > 0 ? $projectId : null, 100);
+        $otherRunning = $this->researchRunning($projectId, '') && !$this->researchRunning($projectId, $slug);
+        $takeLatest = $current || !$otherRunning;
+        $notes = [];
+        for ($i = count($logs) - 1; $i >= 0; $i--) {
+            if ((string)($logs[$i]['log_type'] ?? '') !== 'thinking') {
+                continue;
+            }
+            $text = trim((string)($logs[$i]['content'] ?? ''));
+            if ($text === '') {
+                continue;
+            }
+            if (!$takeLatest && stripos($text, $slug) === false) {
+                continue;
+            }
+            $notes[] = [
+                'text' => $text,
+                'created_at' => (string)($logs[$i]['created_at'] ?? ''),
+            ];
+            if (count($notes) >= 5) {
+                break;
+            }
+        }
+        return $notes;
     }
 
     private function researchAsk(): void
