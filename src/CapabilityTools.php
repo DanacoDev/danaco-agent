@@ -240,6 +240,8 @@ class CapabilityTools
         if ($query === '') {
             return 'Missing query.';
         }
+        $asked = $query;
+        $query = $this->searchQueryForEngine($query);
         $locale = $this->searchLocale($region);
         if ($locale['error'] !== '') {
             return $locale['error'];
@@ -247,7 +249,7 @@ class CapabilityTools
         $searx = $this->searxResults($query, $locale);
         $searxBlocks = $this->searchBlocks($searx['results']);
         if ($searxBlocks) {
-            return $this->searchAnswer($query, 'SearXNG', $locale, $searxBlocks, false, []);
+            return $this->searchAnswer($asked, 'SearXNG', $locale, $searxBlocks, false, []);
         }
         $refusals = [];
         $sawEmpty = $searx['status'] === 'empty';
@@ -259,7 +261,12 @@ class CapabilityTools
             }
             $blocks = $this->searchBlocks($found['results']);
             if ($blocks) {
-                return $this->searchAnswer($query, $name, $locale, $blocks, false, []);
+                $terms = $this->queryTerms($query);
+                if ($terms && $this->resultTermScore($terms, $found['results']) === 0) {
+                    $sawEmpty = true;
+                    continue;
+                }
+                return $this->searchAnswer($asked, $name, $locale, $blocks, false, []);
             }
             if ($found['results'] || $found['status'] === 'results') {
                 $found['status'] = 'empty';
@@ -277,11 +284,39 @@ class CapabilityTools
             }
             return $this->providersRejected($refusals);
         }
-        if (preg_match('/^site:\s*([a-z0-9.-]+\.[a-z]{2,})\/?$/i', $query, $match) && $this->hostIsPublic($match[1])) {
+        if (preg_match('/^site:\s*([a-z0-9.-]+\.[a-z]{2,})\/?$/i', $asked, $match) && $this->hostIsPublic($match[1])) {
             $home = 'https://' . strtolower($match[1]) . '/';
             return "No search hits for that query. Opened {$home} instead.\n\n" . $this->fetchUrl($home);
         }
-        return $this->emptySearchMessage($query);
+        return $this->emptySearchMessage($asked);
+    }
+
+    private function searchQueryForEngine(string $query): string
+    {
+        $parts = preg_split('/("[^"]*")/u', $query, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if (!is_array($parts)) {
+            $parts = [$query];
+        }
+        $out = '';
+        foreach ($parts as $part) {
+            if ($part !== '' && $part[0] === '"' && substr($part, -1) === '"') {
+                $out .= $part;
+                continue;
+            }
+            $held = [];
+            if (preg_match_all('/\bsite:[^\s]+/iu', $part, $matches)) {
+                foreach ($matches[0] as $i => $site) {
+                    $held[$i] = $site;
+                    $part = preg_replace('/\bsite:[^\s]+/iu', ' DANACOSITE' . $i . ' ', $part, 1) ?? $part;
+                }
+            }
+            $part = preg_replace('/(?<=\p{L})-(?=\p{L})/u', ' ', $part) ?? $part;
+            foreach ($held as $i => $site) {
+                $part = str_replace('DANACOSITE' . $i, $site, $part);
+            }
+            $out .= $part;
+        }
+        return trim(preg_replace('/\s+/u', ' ', $out) ?? $out);
     }
 
     private function searxResults(string $query, array $locale): array

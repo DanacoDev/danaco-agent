@@ -109,29 +109,48 @@ existing_secret() {
 install_packages() {
   if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
-    run_root bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y python3-venv python3-dev python3-pip git build-essential libxslt1-dev zlib1g-dev libffi-dev libssl-dev'
-    return
+    run_root bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y python3-venv python3-dev python3-pip git build-essential libxslt1-dev zlib1g-dev libffi-dev libssl-dev' || return 1
+    return 0
   fi
   if command -v dnf >/dev/null 2>&1; then
-    run_root dnf install -y python3-devel python3-pip git gcc libxml2-devel libxslt-devel zlib-devel libffi-devel openssl-devel
-    return
+    run_root dnf install -y python3-devel python3-pip git gcc libxml2-devel libxslt-devel zlib-devel libffi-devel openssl-devel || return 1
+    return 0
   fi
   if command -v pacman >/dev/null 2>&1; then
-    run_root pacman -Sy --needed --noconfirm python python-pip git base-devel libxml2 libxslt
-    return
+    run_root pacman -Sy --needed --noconfirm python python-pip git base-devel libxml2 libxslt || return 1
+    return 0
   fi
   echo "Install Python venv, git, and the SearXNG build packages, then run this again." >&2
   return 1
+}
+
+venv_ready() {
+  local py status
+  py="$(python_bin || true)"
+  [[ -n "$py" ]] || return 1
+  if command -v apt-get >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
+    status="$(dpkg-query -W -f='${Status}' python3-venv 2>/dev/null || true)"
+    if [[ "$status" != "install ok installed" ]]; then
+      return 1
+    fi
+  fi
+  "$py" -c 'import ensurepip, venv' >/dev/null 2>&1 || return 1
+  "$py" -m venv -h >/dev/null 2>&1 || return 1
+  return 0
 }
 
 need_packages() {
   local py
   py="$(python_bin || true)"
   [[ -n "$py" ]] || return 0
-  "$py" -m venv -h >/dev/null 2>&1 || return 0
+  venv_ready || return 0
   command -v git >/dev/null 2>&1 || return 0
   command -v gcc >/dev/null 2>&1 || return 0
   return 1
+}
+
+searx_installed() {
+  [[ -x "$VENV/bin/python" && -f "$SRC/searx/webapp.py" && -f "$SETTINGS" && -f "$PORT_FILE" ]]
 }
 
 write_settings() {
@@ -204,14 +223,18 @@ if need_packages; then
   echo "Installing packages for local search."
   if ! install_packages; then
     echo "Local SearXNG was not installed. Web search will use the fallback engines." >&2
-    exit 0
+    exit 1
+  fi
+  if need_packages; then
+    echo "Local search packages are still missing. Web search will use the fallback engines." >&2
+    exit 1
   fi
 fi
 
 PY="$(python_bin || true)"
 if [[ -z "$PY" ]]; then
   echo "Python 3 is missing. Local SearXNG was not installed. Web search will use the fallback engines." >&2
-  exit 0
+  exit 1
 fi
 
 if [[ ! -f "$SRC/searx/webapp.py" ]]; then
@@ -219,20 +242,20 @@ if [[ ! -f "$SRC/searx/webapp.py" ]]; then
   rm -rf "$SRC"
   if ! git clone --depth 1 https://github.com/searxng/searxng.git "$SRC"; then
     echo "Could not fetch SearXNG. Web search will use the fallback engines." >&2
-    exit 0
+    exit 1
   fi
 fi
 
 if [[ ! -f "$SRC/LICENSE" ]]; then
   echo "The SearXNG license file is missing. Web search will use the fallback engines." >&2
-  exit 0
+  exit 1
 fi
 
 if [[ ! -x "$VENV/bin/python" ]]; then
   echo "Creating the SearXNG Python environment."
   if ! "$PY" -m venv "$VENV"; then
     echo "Could not create the SearXNG Python environment. Web search will use the fallback engines." >&2
-    exit 0
+    exit 1
   fi
 fi
 
@@ -240,22 +263,26 @@ if ! "$VENV/bin/python" -c 'import searx' >/dev/null 2>&1; then
   echo "Installing SearXNG into its own environment."
   if ! "$VENV/bin/pip" install -U pip setuptools wheel; then
     echo "Could not prepare the SearXNG Python environment. Web search will use the fallback engines." >&2
-    exit 0
+    exit 1
   fi
   if ! "$VENV/bin/pip" install --use-pep517 --no-build-isolation -e "$SRC"; then
     echo "Could not install SearXNG. Web search will use the fallback engines." >&2
-    exit 0
+    exit 1
   fi
 fi
 
 PORT="$(pick_port || true)"
 if [[ -z "$PORT" ]]; then
   echo "No free localhost port for SearXNG. Web search will use the fallback engines." >&2
-  exit 0
+  exit 1
 fi
 
 SECRET="$(existing_secret)"
 write_settings "$SECRET" "$PORT"
 printf '%s\n' "$PORT" > "$PORT_FILE"
+if ! searx_installed; then
+  echo "Local SearXNG was not installed. Web search will use the fallback engines." >&2
+  exit 1
+fi
 echo "Local SearXNG is ready on 127.0.0.1:${PORT}."
 exit 0

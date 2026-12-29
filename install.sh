@@ -242,6 +242,9 @@ if [[ "$cdeps" -ne 0 && "$cdeps" -ne 10 ]]; then
 fi
 if [[ "$OS" == "Linux" ]]; then
   bash "$ROOT/bin/ensure-searxng.sh" || true
+  if [[ ! -x "$ROOT/data/searxng/venv/bin/python" || ! -f "$ROOT/data/searxng/src/searx/webapp.py" || ! -f "$ROOT/data/searxng/port" ]]; then
+    echo "Local SearXNG is not installed. Web search will use the fallback engines." >&2
+  fi
 fi
 ndeps=0
 bash "$ROOT/bin/ensure-nvidia.sh" || ndeps=$?

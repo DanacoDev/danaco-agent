@@ -882,15 +882,29 @@ cmd_update() {
   bash "$ROOT/bin/ensure-chromium.sh" || cdeps=$?
   ndeps=0
   bash "$ROOT/bin/ensure-nvidia.sh" || ndeps=$?
+  searx_new=0
   if [[ "$(uname -s)" == "Linux" ]]; then
-    bash "$ROOT/bin/ensure-searxng.sh" || true
+    searx_had=0
+    if [[ -x "$ROOT/data/searxng/venv/bin/python" && -f "$ROOT/data/searxng/src/searx/webapp.py" && -f "$ROOT/data/searxng/port" ]]; then
+      searx_had=1
+    fi
+    sdeps=0
+    bash "$ROOT/bin/ensure-searxng.sh" || sdeps=$?
+    if [[ -x "$ROOT/data/searxng/venv/bin/python" && -f "$ROOT/data/searxng/src/searx/webapp.py" && -f "$ROOT/data/searxng/port" ]]; then
+      echo "Local SearXNG is installed."
+      if [[ "$searx_had" -eq 0 ]]; then
+        searx_new=1
+      fi
+    else
+      echo "Local SearXNG is not installed. Web search will use the fallback engines." >&2
+    fi
   fi
   pstatus=0
   bash "$ROOT/bin/ensure-ollama-parallel.sh" update || pstatus=$?
   if [[ "$pstatus" -eq 10 ]]; then
     bash "$ROOT/bin/ensure-ollama-parallel.sh" verify || true
   fi
-  if [[ "$before" != "$after" || "$deps" -eq 10 ]]; then
+  if [[ "$before" != "$after" || "$deps" -eq 10 || "$searx_new" -eq 1 ]]; then
     restart_service 2>/dev/null || true
     if wait_for_http; then
       echo "The agent is running."
