@@ -334,8 +334,16 @@ class CapabilityTools
     {
         $portFile = app_config()['data_dir'] . '/searxng/port';
         $port = is_file($portFile) ? trim((string)file_get_contents($portFile)) : '';
+        if (($port === '' || !ctype_digit($port)) && PHP_OS_FAMILY === 'Linux') {
+            $this->searxEnsure();
+            $port = is_file($portFile) ? trim((string)file_get_contents($portFile)) : '';
+        }
         if ($port === '' || !ctype_digit($port)) {
             $reason = PHP_OS_FAMILY === 'Linux' ? 'port file missing' : 'SearXNG is not installed';
+            $log = $this->searxLogReason();
+            if ($log !== '') {
+                $reason .= ' · ' . $log;
+            }
             return ['results' => [], 'status' => 'rejected', 'code' => 0, 'error' => '', 'reason' => $reason, 'raw' => 0, 'kept' => 0, 'engines' => '', 'port' => ''];
         }
         $url = 'http://127.0.0.1:' . $port . '/search?q=' . rawurlencode($query) . '&format=json&categories=general';
@@ -387,6 +395,58 @@ class CapabilityTools
             return ['results' => [], 'status' => 'empty', 'code' => $code, 'error' => $error, 'reason' => $reason, 'raw' => $raw, 'kept' => 0, 'engines' => $engines, 'port' => $port];
         }
         return ['results' => $out, 'status' => 'results', 'code' => $code, 'error' => $error, 'reason' => '', 'raw' => $raw, 'kept' => count($out), 'engines' => $engines, 'port' => $port];
+    }
+
+    private function searxEnsure(): bool
+    {
+        if (PHP_OS_FAMILY !== 'Linux') {
+            return false;
+        }
+        $dir = rtrim((string)app_config()['data_dir'], '/');
+        $root = dirname($dir);
+        $script = $root . '/bin/ensure-searxng.sh';
+        $stamp = $dir . '/searxng/ensure.stamp';
+        if (!is_file($script)) {
+            return false;
+        }
+        if (is_file($stamp) && filemtime($stamp) > time() - 600) {
+            return is_file($dir . '/searxng/port');
+        }
+        if (!is_dir($dir . '/searxng') && !@mkdir($dir . '/searxng', 0775, true) && !is_dir($dir . '/searxng')) {
+            return false;
+        }
+        @touch($stamp);
+        $log = $dir . '/searxng.log';
+        $result = Process::run(['/bin/bash', $script], $root, null, 180);
+        $text = trim((string)($result['stdout'] ?? '') . "\n" . (string)($result['stderr'] ?? ''));
+        if ($text !== '') {
+            @file_put_contents($log, $text . "\n", FILE_APPEND);
+        }
+        return is_file($dir . '/searxng/port');
+    }
+
+    private function searxLogReason(): string
+    {
+        $log = rtrim((string)app_config()['data_dir'], '/') . '/searxng.log';
+        if (!is_file($log)) {
+            return '';
+        }
+        $text = trim((string)@file_get_contents($log));
+        if ($text === '') {
+            return '';
+        }
+        $lines = preg_split('/\R/', $text) ?: [];
+        $last = '';
+        foreach ($lines as $line) {
+            $line = trim((string)$line);
+            if ($line !== '') {
+                $last = $line;
+            }
+        }
+        if ($last === '') {
+            return '';
+        }
+        return strlen($last) > 180 ? substr($last, 0, 177) . '...' : $last;
     }
 
     private function searxStart(string $port): bool
@@ -550,11 +610,18 @@ class CapabilityTools
         if (count($terms) < 2) {
             return $results;
         }
-        $later = array_slice($terms, 1);
+        $weak = ['small', 'scale', 'compact', 'energy', 'point', 'zero', 'effect', 'study', 'using', 'based'];
+        $strong = [];
+        foreach ($terms as $term) {
+            if (mb_strlen($term) >= 6 && !in_array($term, $weak, true)) {
+                $strong[] = $term;
+            }
+        }
         $kept = [];
         foreach ($results as $row) {
             $hit = 0;
             $hasLater = false;
+            $hasStrong = false;
             foreach ($terms as $index => $term) {
                 if ($this->resultTermScore([$term], [$row]) !== 1) {
                     continue;
@@ -563,15 +630,15 @@ class CapabilityTools
                 if ($index > 0) {
                     $hasLater = true;
                 }
+                if (in_array($term, $strong, true)) {
+                    $hasStrong = true;
+                }
             }
-            if (!$hasLater) {
+            if ($strong !== [] ? !$hasStrong : !$hasLater) {
                 continue;
             }
             $row['_hit'] = $hit;
             $kept[] = $row;
-        }
-        if ($this->resultTermScore($later, $kept) < count($later)) {
-            return [];
         }
         usort($kept, static fn(array $a, array $b): int => ($b['_hit'] ?? 0) <=> ($a['_hit'] ?? 0));
         foreach ($kept as &$row) {
