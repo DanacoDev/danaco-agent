@@ -521,11 +521,8 @@ header('X-Danaco: 1');
                 <button v-else class="btn research-icon" type="button" aria-label="Start" :disabled="researchBusy || !researchSlug" @click="runResearch">
                   <svg class="ico" aria-hidden="true"><use href="#i-play"></use></svg>
                 </button>
-                <button class="btn research-icon" type="button" aria-label="Ask about this mission" :disabled="!researchBoard" @click="openResearchAsk({ id: 0, statement: researchBoard.title || researchBoard.name })">
+                <button class="btn research-icon" type="button" aria-label="Chat about this mission" :disabled="!researchBoard" @click="openResearchAsk({ id: 0, statement: researchBoard.title || researchBoard.name })">
                   <svg class="ico" aria-hidden="true"><use href="#i-chat"></use></svg>
-                </button>
-                <button class="btn research-icon" type="button" aria-label="Open tree" :disabled="!researchBoard" @click="openResearchTree">
-                  <svg class="ico" aria-hidden="true"><use href="#i-research"></use></svg>
                 </button>
                 <button class="btn research-icon" type="button" aria-label="Delete" :disabled="researchBusy || !researchSlug" @click="deleteResearch">
                   <svg class="ico" aria-hidden="true"><use href="#i-trash"></use></svg>
@@ -545,150 +542,53 @@ header('X-Danaco: 1');
                     </div>
                   </template>
                   <template v-else>
+                    <button class="research-goal-edit" type="button" aria-label="Edit brief" :disabled="researchBusy" @click="editResearchBrief">
+                      <svg class="ico" aria-hidden="true"><use href="#i-edit"></use></svg>
+                    </button>
                     <p class="research-brief">{{ researchBoard.question || researchBoard.title }}</p>
                     <p v-if="researchBoard.scope" class="muted">{{ researchBoard.scope }}</p>
-                    <button class="btn" type="button" :disabled="researchBusy" @click="editResearchBrief">Edit brief</button>
                   </template>
                 </article>
+                <div class="research-progress">
+                  <span>{{ researchProgress }}</span>
+                  <button v-if="researchCanReport" class="btn btn-gold research-report" type="button" @click="createResearchReport">Create report</button>
+                </div>
                 <div class="research-options panel" v-if="researchOptionCards.length">
-                  <p class="research-answer">{{ researchBoard.options_state === 'accepted' ? 'Accepted options' : (researchBoard.options_state === 'proposed' ? 'Proposed options' : 'Current options, not yet proposed') }}</p>
+                  <p class="research-answer">Suggested solutions and designs</p>
+                  <p class="muted">These are drafts. They keep changing while work is on.</p>
                   <article v-for="(option, index) in researchOptionCards" :key="index" class="research-option">
                     <h3>{{ option.title }}</h3>
                     <p>{{ option.fit }}</p>
-                    <p v-if="option.cost" class="muted">{{ option.cost }}</p>
-                    <p v-if="option.uncertain" class="muted">{{ option.uncertain }}</p>
+                    <p v-if="option.cost" class="muted">Needs: {{ option.cost }}</p>
+                    <p v-if="option.uncertain" class="muted">Still open: {{ option.uncertain }}</p>
                   </article>
-                  <div class="research-actions" v-if="researchBoard.options_state === 'proposed'">
-                    <button class="btn btn-gold" type="button" :disabled="researchBusy" @click="decideResearchOptions('accept')">Accept</button>
-                    <button class="btn" type="button" :disabled="researchBusy" @click="decideResearchOptions('sendback')">Send back</button>
-                  </div>
                 </div>
-                <div class="research-progress">
-                  <span>{{ researchProgress }}</span>
-                </div>
-                <div class="research-dash">
-                  <button v-for="item in researchDashTabs" :key="item.id" type="button" :class="{ active: researchDash === item.id }" @click="researchDash = item.id">
-                    {{ item.label }}<span class="count">{{ item.count }}</span>
-                  </button>
-                  <button v-if="researchCanReport" class="btn btn-gold research-report" type="button" @click="createResearchReport">Create report</button>
-                </div>
-                <div class="research-cards" v-memo="[researchBoard, researchDash, researchEditId, researchEditText, researchBusy]">
-                  <p v-if="!researchDashItems.length" class="muted">{{ researchDashEmpty() }}</p>
-                  <article v-for="(item, index) in researchDashItems" :key="item.id" class="research-card panel" :class="{ 'is-answer': researchDash === 'conclusions' && index === 0 }">
-                    <div class="research-card-mark">
-                      <p v-if="researchDash === 'conclusions' && index === 0" class="research-answer">Most probable</p>
-                      <p v-if="researchBranchTitle(item)" class="research-branch">{{ researchBranchTitle(item) }}</p>
-                      <button class="research-locate" type="button" aria-label="Show in tree" @click="selectResearchNodeId(item.id)">
-                        <svg class="ico" aria-hidden="true"><use href="#i-research"></use></svg>
-                      </button>
-                      <button class="research-locate" type="button" aria-label="Ask about this idea" @click="openResearchAsk(item)">
-                        <svg class="ico" aria-hidden="true"><use href="#i-chat"></use></svg>
-                      </button>
-                    </div>
-                    <textarea v-if="researchEditId === item.id" class="research-edit" v-model="researchEditText" rows="3"></textarea>
-                    <h3 v-else>{{ item.statement }}</h3>
-                    <p class="muted"><span :class="{ 'is-exploring': item.status === 'testing' }">{{ item.status === 'testing' ? 'Exploring' : item.status }}</span><template v-if="item.confidence"> · {{ item.confidence }}</template></p>
-                    <p v-if="item.insight">{{ item.insight }}</p>
-                    <div class="research-actions">
-                      <template v-if="researchEditId === item.id">
-                        <button class="btn btn-gold" type="button" :disabled="researchBusy" @click="saveResearchWording(item.id, researchEditText)">Save</button>
-                        <button class="btn" type="button" :disabled="researchBusy" @click="researchEditId = 0">Cancel</button>
-                      </template>
-                      <template v-else>
-                        <button v-if="item.status === 'parked' && !researchAncestorParked(item)" class="btn btn-gold" type="button" :disabled="researchBusy" title="Continue this branch" @click="reviewResearchNode(item.id, 'testing')">Continue</button>
-                        <button v-if="item.status === 'testing'" class="btn" type="button" :disabled="researchBusy" title="Park this node and the open nodes under it" @click="reviewResearchNode(item.id, 'parked')">Park</button>
-                        <button v-if="item.status !== 'parked'" class="btn" type="button" :disabled="researchBusy" title="Restart this node and park the branch under it" @click="reviewResearchNode(item.id, 'restart')">Restart</button>
-                      </template>
-                    </div>
+                <div class="research-cards" v-memo="[researchBoard]">
+                  <p v-if="!researchBranches.length" class="muted">No branches yet. Start the mission to open the first directions.</p>
+                  <article v-for="branch in researchBranches" :key="branch.id" class="research-card panel">
+                    <h3>{{ branch.title }}</h3>
+                    <p v-if="branch.summary">{{ branch.summary }}</p>
+                    <p v-if="branch.checking" class="muted">Checking: {{ branch.checking }}</p>
+                    <p v-if="branch.held" class="muted">Held up: {{ branch.held }}</p>
+                    <p v-if="branch.ruled" class="muted">Ruled out: {{ branch.ruled }}</p>
                   </article>
                 </div>
               </div>
             </div>
             <p v-else-if="!researchMissions.length" class="empty">No mission yet.</p>
-            <div v-if="researchTreeOpen && researchBoard" class="research-screen">
-              <button class="research-screen-close" type="button" aria-label="Close" @click="researchTreeOpen = false">
-                <svg class="ico" aria-hidden="true"><use href="#i-close"></use></svg>
-              </button>
-              <div class="research-screen-bar">
-                <span class="research-zoom">
-                  <button type="button" @click="researchZoom = Math.max(0.4, Math.round((researchZoom - 0.15) * 100) / 100)">−</button>
-                  <button type="button" @click="researchZoom = Math.min(1.6, Math.round((researchZoom + 0.15) * 100) / 100)">+</button>
-                </span>
-              </div>
-              <div class="research-tree-body" v-memo="[researchBoard, researchSelected, researchIdeaOpen, researchIdeaParent, researchIdeaText, researchStatement, researchDirection, researchZoom, researchOpenHeight, researchBusy, researchError]">
-                <div ref="researchCanvas" class="research-canvas" @pointerdown="researchPanStart" @pointermove="researchPanMove" @pointerup="researchPanEnd" @pointercancel="researchPanEnd">
-                  <div class="research-stage" :style="{ width: (researchMap.width * researchZoom) + 'px', height: (researchMap.height * researchZoom) + 'px' }">
-                    <div class="research-scale" :style="{ width: researchMap.width + 'px', height: researchMap.height + 'px', transform: 'scale(' + researchZoom + ')' }">
-                      <svg class="research-lines" :width="researchMap.width" :height="researchMap.height">
-                        <path v-for="edge in researchMap.edges" :key="edge.id" :d="edge.d"></path>
-                      </svg>
-                      <div v-for="node in researchMap.nodes" :key="node.id" class="research-node-wrap" :style="{ left: node.x + 'px', top: node.y + 'px', width: node.w + 'px', height: node.h + 'px' }">
-                        <div class="research-node" :class="['is-' + node.status, { 'is-on': researchSelected === node.id, 'is-open': researchNodeOpen(node), 'is-best': researchBoard.best && researchBoard.best.id === node.id }]" @click="selectResearchNode(node)">
-                          <button type="button" class="research-node-hit" @click.stop="selectResearchNode(node)">
-                            <span v-if="researchNodeOpen(node) && !node.goal && node.status !== 'testing'" class="research-chip">{{ node.status }}</span>
-                            <span v-else-if="node.goal && researchNodeOpen(node)" class="research-chip is-goal">Goal</span>
-                            <strong v-if="node.goal || !researchNodeOpen(node)">{{ node.statement }}</strong>
-                          </button>
-                          <div v-if="researchNodeOpen(node)" class="research-node-body" @click.stop @pointerdown.stop>
-                            <template v-if="researchIdeaOpen && researchIdeaParent === node.id">
-                              <p class="research-chip is-goal">{{ researchIdeaParent === 'mission' ? 'New direction' : 'New idea' }}</p>
-                              <label class="field">{{ researchIdeaParent === 'mission' ? 'Title' : 'Idea' }}
-                                <textarea v-model="researchIdeaText" rows="3" :placeholder="researchIdeaParent === 'mission' ? 'One to four words' : 'The idea to check on this branch'"></textarea>
-                              </label>
-                              <p v-if="researchError" class="form-error">{{ researchError }}</p>
-                              <div class="research-actions">
-                                <button class="btn btn-gold" type="button" :disabled="researchBusy" @click="saveResearchIdea">Add</button>
-                                <button class="btn" type="button" :disabled="researchBusy" @click="closeResearchIdea">Cancel</button>
-                              </div>
-                            </template>
-                            <template v-else-if="node.goal">
-                              <p class="research-brief">{{ node.question }}</p>
-                              <p v-if="node.scope" class="muted">{{ node.scope }}</p>
-                            </template>
-                            <template v-else>
-                              <div class="field">
-                                <textarea v-model="researchStatement" rows="6" :placeholder="node.parent_id ? 'The idea' : 'One to four words'"></textarea>
-                              </div>
-                              <div class="field">
-                                <textarea v-model="researchDirection" rows="3" placeholder="Where this branch should go next" @focus="researchDirectionFocused = true" @blur="researchDirectionFocused = false"></textarea>
-                              </div>
-                              <button class="btn" type="button" :disabled="researchBusy" @click="saveResearchNode(node)">Save</button>
-                              <p v-if="node.insight"><strong>Conclusion.</strong> {{ node.insight }}</p>
-                              <p v-else class="muted">No conclusion on this node yet.</p>
-                              <p v-if="node.inherited"><strong>From the branch.</strong> {{ node.inherited }}</p>
-                              <p v-if="node.falsification"><strong>Would falsify it.</strong> {{ node.falsification }}</p>
-                              <ul v-if="node.claims && node.claims.length" class="research-claims">
-                                <li v-for="claim in node.claims" :key="claim.id">{{ claim.text }}</li>
-                              </ul>
-                              <div class="research-actions">
-                                <button v-if="node.status === 'parked' && !researchAncestorParked(node)" class="btn btn-gold" type="button" :disabled="researchBusy" title="Continue this branch" @click="reviewResearch('testing')">Continue</button>
-                                <button v-if="node.status === 'testing'" class="btn" type="button" :disabled="researchBusy" title="Park this node and the open nodes under it" @click="reviewResearch('parked')">Park</button>
-                                <button v-if="node.status !== 'parked'" class="btn" type="button" :disabled="researchBusy" title="Restart this node and park the branch under it" @click="reviewResearch('restart')">Restart</button>
-                              </div>
-                              <p v-if="researchError" class="form-error">{{ researchError }}</p>
-                            </template>
-                          </div>
-                        </div>
-                        <button v-if="node.goal || (node.status !== 'parked' && !researchAncestorParked(node))" class="research-add" type="button" aria-label="Add an idea" @click.stop="startResearchIdea(node)">+</button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
             <div v-if="researchAsk" class="modal-back" @click.self="closeResearchAsk">
               <form class="modal research-ask" @submit.prevent="sendResearchAsk">
-                <h2>{{ researchAsk.id ? researchAsk.statement : 'This mission' }}</h2>
+                <h2>This mission</h2>
                 <div class="research-ask-log">
                   <p v-for="(turn, index) in researchAskLog" :key="index" :class="turn.role === 'user' ? 'is-user' : 'is-agent'">{{ turn.text }}</p>
                   <p v-if="researchAskBusy" class="is-agent muted">Thinking.</p>
                 </div>
-                <label class="field">{{ researchAsk.id ? 'Ask about this idea' : 'Ask about this mission' }}
-                  <textarea v-model="researchAskText" rows="4" :placeholder="researchAsk.id ? 'A question about this idea' : 'A question about this mission'"></textarea>
+                <label class="field">Ask or suggest
+                  <textarea v-model="researchAskText" rows="4" placeholder="A question about progress or results, or an idea for the research"></textarea>
                 </label>
                 <p v-if="researchAskError" class="form-error">{{ researchAskError }}</p>
                 <div class="view-actions">
-                  <button class="btn btn-gold" type="submit" :disabled="researchAskBusy">Ask</button>
+                  <button class="btn btn-gold" type="submit" :disabled="researchAskBusy">Send</button>
                   <button class="btn" type="button" @click="closeResearchAsk">Close</button>
                 </div>
               </form>

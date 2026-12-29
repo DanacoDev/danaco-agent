@@ -367,10 +367,9 @@ class Api
         if ($slug === null) {
             return;
         }
-        $id = (int)($body['id'] ?? 0);
         $question = trim((string)($body['message'] ?? ''));
-        if ($id < 0 || $question === '' || mb_strlen($question) > 4000) {
-            $this->json(['error' => 'Ask about this mission or one idea.'], 422);
+        if ($question === '' || mb_strlen($question) > 4000) {
+            $this->json(['error' => 'Ask about this mission.'], 422);
             return;
         }
         $load = $this->modelLoadStatus();
@@ -382,11 +381,7 @@ class Api
         if ($board === null) {
             return;
         }
-        $focus = $id > 0 ? $this->researchAskNode(is_array($board['tree'] ?? null) ? $board['tree'] : [], $id) : ['id' => 0, 'statement' => (string)($board['title'] ?? $slug), 'status' => 'mission'];
-        if ($focus === null) {
-            $this->json(['error' => 'That idea is not on this mission.'], 404);
-            return;
-        }
+        $focus = ['id' => 0, 'statement' => (string)($board['title'] ?? $slug), 'status' => 'mission'];
         $history = [];
         $sent = $body['history'] ?? [];
         if (is_array($sent)) {
@@ -407,10 +402,9 @@ class Api
         }
         $messages = [[
             'role' => 'system',
-            'content' => ($id > 0
-                ? "You answer questions about one research idea. The notes below are that idea and the tree."
-                : "You answer questions about this research mission. The notes below are the brief, the tree, and the finished options.")
-                . " To check the mission notes or a stored source, call research_loop with action read and name " . $slug . ". Omit source_id to list the sources and the notes. Pass source_id to read that source. Pass chunk_id to read one page. Do not call another action or another skill. Do not search the web. Do not change the mission. Answer from the notes and those sources. If they do not say, say that they do not say. Reply in plain sentences.\n\nWhen you need a lookup, emit exactly this and stop:\n<<tool>>\n{\"name\":\"research_loop\",\"args\":{\"action\":\"read\",\"name\":\"" . $slug . "\"}}\n<<end>>\n\n" . $this->researchAskNotes($board, $focus),
+            'content' => "You answer questions about this research mission. The notes below are the brief, the branch summaries, and the suggested designs. Designs are drafts and keep changing while work is on."
+                . " To check the mission notes or a stored source, call research_loop with action read and name " . $slug . ". Omit source_id to list the sources and the notes. Pass source_id to read that source. Pass chunk_id to read one page."
+                . " If the user gives an idea or suggestion for the research, call research_loop with action suggest, name " . $slug . ", and text set to that suggestion. Then tell the user it was saved for the next pass. Do not rewrite the tree yourself. Do not call another action or another skill. Do not search the web. Answer from the notes and those sources. If they do not say, say that they do not say. Reply in plain sentences.\n\nWhen you need a lookup, emit exactly this and stop:\n<<tool>>\n{\"name\":\"research_loop\",\"args\":{\"action\":\"read\",\"name\":\"" . $slug . "\"}}\n<<end>>\n\nWhen you save a suggestion, emit exactly this and stop:\n<<tool>>\n{\"name\":\"research_loop\",\"args\":{\"action\":\"suggest\",\"name\":\"" . $slug . "\",\"text\":\"the suggestion\"}}\n<<end>>\n\n" . $this->researchAskNotes($board, $focus),
         ]];
         foreach ($history as $turn) {
             $messages[] = $turn;
@@ -444,9 +438,14 @@ class Api
                 }
                 $args = is_array($tool['args'] ?? null) ? $tool['args'] : [];
                 $action = strtolower(trim((string)($args['action'] ?? 'read')));
-                $note = $action === 'read' && (string)($tool['name'] ?? '') === 'research_loop'
-                    ? $this->researchAskRead($projectId, $slug, $args)
-                    : 'Only research_loop action read is available. Omit source_id to list sources. Pass source_id or chunk_id to read one.';
+                $toolName = (string)($tool['name'] ?? '');
+                if ($toolName === 'research_loop' && $action === 'read') {
+                    $note = $this->researchAskRead($projectId, $slug, $args);
+                } elseif ($toolName === 'research_loop' && $action === 'suggest') {
+                    $note = $this->researchAskSuggest($projectId, $slug, $args);
+                } else {
+                    $note = 'Only research_loop action read or suggest is available. Omit source_id to list sources. Pass source_id or chunk_id to read one. Pass text to save a suggestion.';
+                }
                 $messages[] = ['role' => 'assistant', 'content' => $reply];
                 $messages[] = ['role' => 'user', 'content' => "TOOL RESULT research_loop:\n" . $note];
             }
@@ -548,6 +547,32 @@ class Api
         return $text;
     }
 
+    private function researchAskSuggest(int $projectId, string $slug, array $args): string
+    {
+        $project = $this->db->project($projectId);
+        if (!$project) {
+            return 'Project not found.';
+        }
+        $text = trim((string)($args['text'] ?? $args['suggestion'] ?? $args['note'] ?? $args['message'] ?? ''));
+        if ($text === '') {
+            return 'Pass text with the suggestion.';
+        }
+        try {
+            $result = app_services()['skills']->run('research_loop', [
+                'action' => 'suggest',
+                'name' => $slug,
+                'text' => $text,
+            ], (string)$project['folder_name'], false, false);
+        } catch (Throwable $e) {
+            return $e->getMessage() !== '' ? $e->getMessage() : 'Research did not answer.';
+        }
+        $out = trim((string)($result['stdout'] ?? ''));
+        if ($out === '') {
+            $out = trim((string)($result['stderr'] ?? ''));
+        }
+        return $out !== '' ? $out : 'Research did not answer.';
+    }
+
     private function researchAskNode(array $nodes, int $id): ?array
     {
         foreach ($nodes as $node) {
@@ -578,19 +603,27 @@ class Api
         if ($scope !== '') {
             $lines[] = 'Scope: ' . $scope;
         }
-        $state = trim((string)($board['options_state'] ?? ''));
         $options = is_array($board['options'] ?? null) ? $board['options'] : [];
         if ($options === [] && is_array($board['options_snapshot'] ?? null)) {
             $options = $board['options_snapshot'];
-            $state = $state !== '' ? $state : 'snapshot';
         }
         if ($options !== []) {
-            $lines[] = 'Finished options' . ($state === 'snapshot' ? ', not yet proposed' : ($state !== '' ? ', ' . $state : '')) . ':';
+            $lines[] = 'Suggested designs, still drafts:';
             foreach ($options as $option) {
                 if (!is_array($option)) {
                     continue;
                 }
                 $lines[] = '- ' . trim((string)($option['title'] ?? '')) . ': ' . trim((string)($option['fit'] ?? ''));
+            }
+        }
+        $suggestions = is_array($board['suggestions'] ?? null) ? $board['suggestions'] : [];
+        if ($suggestions !== []) {
+            $lines[] = 'User suggestions already saved:';
+            foreach ($suggestions as $suggestion) {
+                $text = trim(is_array($suggestion) ? (string)($suggestion['text'] ?? '') : (string)$suggestion);
+                if ($text !== '') {
+                    $lines[] = '- ' . $text;
+                }
             }
         }
         $lines[] = '';

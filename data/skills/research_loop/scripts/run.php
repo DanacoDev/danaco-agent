@@ -5,10 +5,10 @@ if (!is_array($args)) {
     $args = [];
 }
 
-const RESEARCH_SCHEMA = 6;
+const RESEARCH_SCHEMA = 7;
 
 const RESEARCH_TABLES = [
-    'meta' => ['id', 'schema_version', 'title', 'question', 'scope', 'cycle', 'last_reflect_cycle', 'last_lint_cycle', 'ingest_since_reflect', 'active', 'auto', 'options', 'options_state', 'options_note'],
+    'meta' => ['id', 'schema_version', 'title', 'question', 'scope', 'cycle', 'last_reflect_cycle', 'last_lint_cycle', 'ingest_since_reflect', 'active', 'auto', 'options', 'options_state', 'options_note', 'options_cycle', 'suggestions'],
     'sources' => ['id', 'title', 'year', 'authors', 'path', 'url', 'kind', 'status', 'skip_reason', 'dedupe'],
     'chunks' => ['id', 'source_id', 'section', 'text', 'position'],
     'topics' => ['id', 'title', 'title_key', 'synthesis', 'status', 'updated_cycle'],
@@ -27,8 +27,8 @@ foreach (['sql', 'table', 'columns', 'database', 'filename'] as $banned) {
 
 $args = research_normalize_call($args);
 $action = strtolower(trim((string)($args['action'] ?? '')));
-if (!in_array($action, ['mission', 'add', 'next', 'commit', 'review', 'idea', 'status', 'board', 'active', 'auto', 'read', 'brief', 'options'], true)) {
-    research_out(['message' => 'action is mission, add, next, commit, review, idea, status, board, active, auto, read, brief, or options.'], 1);
+if (!in_array($action, ['mission', 'add', 'next', 'commit', 'review', 'idea', 'status', 'board', 'active', 'auto', 'read', 'brief', 'options', 'suggest'], true)) {
+    research_out(['message' => 'action is mission, add, next, commit, review, idea, status, board, active, auto, read, brief, options, or suggest.'], 1);
 }
 
 if ($action === 'mission') {
@@ -84,6 +84,9 @@ if ($action === 'brief') {
 if ($action === 'options') {
     research_options($db, $slug, $args);
 }
+if ($action === 'suggest') {
+    research_suggest($db, $slug, $args);
+}
 research_out(['name' => $slug, 'message' => research_status_text($db, $slug), 'view' => research_status_view($db)]);
 
 function research_options_state(PDO $db): string
@@ -101,13 +104,74 @@ function research_options_list(PDO $db): array
 
 function research_clear_options(PDO $db): void
 {
-    $db->prepare("UPDATE meta SET options = '', options_state = '', options_note = '' WHERE id = 1")->execute();
+    $db->prepare("UPDATE meta SET options = '', options_state = '', options_note = '', options_cycle = 0 WHERE id = 1")->execute();
+}
+
+function research_suggestions_list(PDO $db): array
+{
+    $meta = research_meta($db);
+    $decoded = json_decode((string)($meta['suggestions'] ?? ''), true);
+    if (!is_array($decoded)) {
+        return [];
+    }
+    $out = [];
+    foreach ($decoded as $item) {
+        $text = trim(is_array($item) ? (string)($item['text'] ?? '') : (string)$item);
+        if ($text !== '') {
+            $out[] = $text;
+        }
+    }
+    return $out;
+}
+
+function research_clear_suggestions(PDO $db): void
+{
+    $db->prepare("UPDATE meta SET suggestions = '' WHERE id = 1")->execute();
+}
+
+function research_designs_stale(PDO $db): bool
+{
+    if (research_options_list($db) === []) {
+        return false;
+    }
+    $view = research_status_view($db);
+    if ((int)$view['ingest'] > 0 || (int)$view['reevaluate'] > 0) {
+        return false;
+    }
+    if ((int)research_meta($db)['ingest_since_reflect'] > 0) {
+        return false;
+    }
+    if ((int)$view['testing'] > 0 || (int)$view['proposed'] > 0) {
+        return false;
+    }
+    return (int)research_meta($db)['cycle'] > (int)(research_meta($db)['options_cycle'] ?? 0);
+}
+
+function research_improve_due(PDO $db): bool
+{
+    if (research_options_list($db) === []) {
+        return false;
+    }
+    $view = research_status_view($db);
+    if ((int)$view['hypotheses'] < 1) {
+        return false;
+    }
+    if ((int)$view['ingest'] > 0 || (int)$view['reevaluate'] > 0) {
+        return false;
+    }
+    if ((int)research_meta($db)['ingest_since_reflect'] > 0) {
+        return false;
+    }
+    if ((int)$view['testing'] > 0 || (int)$view['proposed'] > 0) {
+        return false;
+    }
+    return true;
 }
 
 function research_options_due(PDO $db): bool
 {
-    if (research_options_state($db) !== '') {
-        return false;
+    if (research_options_list($db) !== []) {
+        return research_designs_stale($db);
     }
     $view = research_status_view($db);
     if ((int)$view['hypotheses'] < 1) {
@@ -161,7 +225,7 @@ function research_normalize_options($raw): array
         $raw = [$raw];
     }
     if (!is_array($raw) || $raw === []) {
-        throw new InvalidArgumentException('Pass options, a list of finished options.');
+        throw new InvalidArgumentException('Pass options, a list of suggested solutions or designs.');
     }
     $out = [];
     foreach (array_slice($raw, 0, 5) as $item) {
@@ -186,12 +250,14 @@ function research_normalize_options($raw): array
 function research_commit_options(PDO $db, array $args): array
 {
     $options = research_normalize_options($args['options'] ?? $args['items'] ?? null);
-    $db->prepare('UPDATE meta SET options = ?, options_state = ?, options_note = ? WHERE id = 1')
-        ->execute([json_encode($options, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'proposed', '']);
+    $cycle = (int)research_meta($db)['cycle'];
+    $db->prepare('UPDATE meta SET options = ?, options_state = ?, options_note = ?, options_cycle = ? WHERE id = 1')
+        ->execute([json_encode($options, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'draft', '', $cycle]);
+    research_clear_suggestions($db);
     return [
         'kind' => 'options',
         'options' => $options,
-        'message' => 'Finished options recorded. They wait for accept or send back.',
+        'message' => 'Suggested designs recorded. They stay drafts while work continues.',
     ];
 }
 
@@ -268,31 +334,11 @@ function research_restart(PDO $db, string $slug, array $row): void
 
 function research_options(PDO $db, string $slug, array $args): void
 {
-    $decision = strtolower(trim((string)($args['decision'] ?? '')));
-    $note = trim((string)($args['note'] ?? ''));
-    if (!in_array($decision, ['accept', 'sendback'], true)) {
-        research_out(['message' => 'decision is accept or sendback.'], 1);
-    }
-    if (research_options_state($db) !== 'proposed' && !($decision === 'sendback' && research_options_state($db) === 'accepted')) {
-        research_out(['message' => 'No finished options are waiting.'], 1);
-    }
-    if ($decision === 'accept') {
-        $db->prepare("UPDATE meta SET options_state = 'accepted' WHERE id = 1")->execute();
-        research_out([
-            'name' => $slug,
-            'options_state' => 'accepted',
-            'options' => research_options_list($db),
-            'message' => 'The finished options are accepted. Change the brief if the budget or requirements should change. Research continues after that.',
-        ]);
-    }
-    if (strlen($note) > 1000) {
-        research_out(['message' => 'Shorten the note.'], 1);
-    }
-    $db->prepare("UPDATE meta SET options = '', options_state = '', options_note = ?, ingest_since_reflect = 1 WHERE id = 1")->execute([$note]);
     research_out([
         'name' => $slug,
-        'options_state' => '',
-        'message' => 'The options were sent back. The mission continues under the current brief.',
+        'options_state' => research_options_list($db) === [] ? '' : 'draft',
+        'options' => research_options_list($db),
+        'message' => 'Suggested designs stay drafts. Work continues until the mission is turned off.',
         'view' => research_status_view($db),
     ]);
 }
@@ -443,6 +489,11 @@ function research_next_out(PDO $db, array $data, int $code = 0): void
     $meta = research_meta($db);
     $data['question'] = (string)$meta['question'];
     $data['scope'] = (string)$meta['scope'];
+    $suggestions = research_suggestions_list($db);
+    if ($suggestions !== []) {
+        $data['suggestions'] = $suggestions;
+        $data['message'] = trim((string)($data['message'] ?? '') . ' User suggestions to consider: ' . implode(' | ', $suggestions) . '.');
+    }
     research_out($data, $code);
 }
 
@@ -452,17 +503,8 @@ function research_next(PDO $db, string $slug): void
     research_quiesce_parked($db);
     research_auto_promote($db);
     $view = research_status_view($db);
-    $optionsState = research_options_state($db);
-    if ($optionsState === 'proposed' || $optionsState === 'accepted') {
-        research_next_out($db, [
-            'name' => $slug,
-            'stage' => 'awaiting',
-            'message' => $optionsState === 'accepted'
-                ? 'The finished options are accepted. Stop. Do not add a hypothesis. Wait until the brief changes or the options are sent back.'
-                : 'Finished options are waiting for review. Stop. Do not add a hypothesis. Do not turn the mission off.',
-            'options' => research_options_list($db),
-            'view' => $view,
-        ]);
+    if (research_options_state($db) === 'proposed' || research_options_state($db) === 'accepted') {
+        $db->prepare("UPDATE meta SET options_state = 'draft' WHERE id = 1")->execute();
     }
     if ((int)$view['hypotheses'] === 0) {
         research_next_out($db, [
@@ -491,6 +533,9 @@ function research_next(PDO $db, string $slug): void
     if (research_auto_conclude($db)) {
         research_next_out($db, research_conclude_packet($db, $slug));
     }
+    if (research_improve_due($db) && !research_designs_stale($db)) {
+        research_next_out($db, research_improve_packet($db, $slug));
+    }
     if ((int)$meta['ingest_since_reflect'] >= 10) {
         research_next_out($db, research_reflect_packet($db, $slug));
     }
@@ -505,6 +550,9 @@ function research_next(PDO $db, string $slug): void
         research_next_out($db, research_reflect_packet($db, $slug));
     }
     if ((int)$view['testing'] > 0) {
+        research_next_out($db, research_reflect_packet($db, $slug));
+    }
+    if (research_suggestions_list($db) !== []) {
         research_next_out($db, research_reflect_packet($db, $slug));
     }
     research_next_out($db, [
@@ -527,7 +575,7 @@ function research_decode_arg($value)
 function research_commit_hint(string $slug): string
 {
     $name = $slug !== '' ? $slug : 'mission';
-    return 'Pass kind next to action. A delta is {"action":"commit","name":"' . $name . '","kind":"delta","chunk_id":25,"items":[{"kind":"reinforces","claim_id":10}]}. A reflect is {"action":"commit","name":"' . $name . '","kind":"reflect","hypotheses":[{"statement":"one full sentence","status":"proposed","parent_id":13}]}. Finished options are {"action":"commit","name":"' . $name . '","kind":"options","options":[{"title":"one option","fit":"how it meets the brief","cost":"what it needs","uncertain":"what is still open"}]}. kind is delta, topic, reflect, lint, or options.';
+    return 'Pass kind next to action. A delta is {"action":"commit","name":"' . $name . '","kind":"delta","chunk_id":25,"items":[{"kind":"reinforces","claim_id":10}]}. A reflect is {"action":"commit","name":"' . $name . '","kind":"reflect","hypotheses":[{"statement":"one full sentence","status":"proposed","parent_id":13}]}. Suggested designs are {"action":"commit","name":"' . $name . '","kind":"options","options":[{"title":"one design","fit":"how it meets the brief","cost":"what it needs","uncertain":"what is still open"}]}. kind is delta, topic, reflect, lint, or options.';
 }
 
 function research_commit_reflect_call(string $slug, string $statement, int $parentId): string
@@ -1213,6 +1261,7 @@ function research_commit_reflect(PDO $db, array $args): array
     }
     $db->prepare('UPDATE meta SET cycle = ?, ingest_since_reflect = ?, last_reflect_cycle = ?, last_lint_cycle = ? WHERE id = 1')
         ->execute([$cycle, $ingestFlag, $cycle, $lint]);
+    research_clear_suggestions($db);
     return [
         'kind' => 'reflect',
         'needs_review' => $review,
@@ -1403,11 +1452,19 @@ function research_status_text(PDO $db, string $slug): string
     }
     $lines[] = 'Switch: ' . (!empty($view['active']) ? 'on' : 'off');
     $lines[] = 'automatic';
-    $state = (string)($view['options_state'] ?? '');
-    if ($state === 'proposed') {
-        $lines[] = 'Finished options are waiting for review.';
-    } elseif ($state === 'accepted') {
-        $lines[] = 'Finished options are accepted.';
+    $designs = research_options_list($db);
+    if ($designs !== []) {
+        $lines[] = 'Suggested designs, still drafts:';
+        foreach ($designs as $design) {
+            $lines[] = '- ' . trim((string)($design['title'] ?? '')) . ': ' . trim((string)($design['fit'] ?? ''));
+        }
+    }
+    $suggestions = research_suggestions_list($db);
+    if ($suggestions !== []) {
+        $lines[] = 'User suggestions:';
+        foreach ($suggestions as $suggestion) {
+            $lines[] = '- ' . $suggestion;
+        }
     }
     if ((int)$view['needs_review'] > 0) {
         $lines[] = 'needs_review';
@@ -1453,6 +1510,7 @@ function research_status_view(PDO $db): array
         'active' => (int)($meta['active'] ?? 0) === 1,
         'auto' => true,
         'options_state' => (string)($meta['options_state'] ?? ''),
+        'suggestions' => research_suggestions_list($db),
         'ingest' => research_count_where($db, "SELECT COUNT(*) FROM queue WHERE kind = 'ingest' AND status != 'done'"),
         'reevaluate' => research_count_where($db, "SELECT COUNT(*) FROM queue WHERE kind = 'reevaluate' AND status != 'done'"),
     ];
@@ -1743,7 +1801,9 @@ function research_create_schema(PDO $db): void
         auto INTEGER NOT NULL DEFAULT 0,
         options TEXT NOT NULL DEFAULT \'\',
         options_state TEXT NOT NULL DEFAULT \'\',
-        options_note TEXT NOT NULL DEFAULT \'\'
+        options_note TEXT NOT NULL DEFAULT \'\',
+        options_cycle INTEGER NOT NULL DEFAULT 0,
+        suggestions TEXT NOT NULL DEFAULT \'\'
     )');
     $db->exec("CREATE TABLE sources (
         id INTEGER PRIMARY KEY,
@@ -1908,6 +1968,19 @@ function research_migrate(PDO $db): void
         $db->exec("ALTER TABLE meta ADD COLUMN options_note TEXT NOT NULL DEFAULT ''");
         $changed = true;
     }
+    if (!in_array('options_cycle', $metaHave, true)) {
+        $db->exec('ALTER TABLE meta ADD COLUMN options_cycle INTEGER NOT NULL DEFAULT 0');
+        $changed = true;
+    }
+    if (!in_array('suggestions', $metaHave, true)) {
+        $db->exec("ALTER TABLE meta ADD COLUMN suggestions TEXT NOT NULL DEFAULT ''");
+        $changed = true;
+    }
+    $state = strtolower(trim((string)$db->query('SELECT options_state FROM meta WHERE id = 1')->fetchColumn()));
+    if ($state === 'proposed' || $state === 'accepted') {
+        $db->exec("UPDATE meta SET options_state = 'draft' WHERE id = 1");
+        $changed = true;
+    }
     $version = (int)$db->query('SELECT schema_version FROM meta WHERE id = 1')->fetchColumn();
     if ($version > 0 && $version < RESEARCH_SCHEMA) {
         $db->prepare('UPDATE meta SET schema_version = ? WHERE id = 1')->execute([RESEARCH_SCHEMA]);
@@ -2059,11 +2132,17 @@ function research_board(PDO $db, string $slug): array
         }
     }
     $auto = true;
-    $optionsState = research_options_state($db);
-    $closed = $optionsState === 'proposed' || $optionsState === 'accepted';
-    $waiting = $closed;
+    $optionsState = research_options_list($db) === [] ? '' : 'draft';
+    $closed = false;
+    $waiting = false;
     $pendingReflect = (int)research_meta($db)['ingest_since_reflect'] > 0 || research_search_due($db);
     $idle = false;
+    if (!empty($view['active']) && (int)$view['hypotheses'] > 0 && (int)$view['testing'] === 0 && (int)$view['proposed'] === 0 && (int)$view['ingest'] === 0 && (int)$view['reevaluate'] === 0 && research_options_list($db) === [] && research_suggestions_list($db) === [] && !$pendingReflect && !research_auto_conclude($db) && !research_options_due($db)) {
+        $idle = true;
+    }
+    if (research_suggestions_list($db) !== [] || research_improve_due($db) || research_options_due($db)) {
+        $idle = false;
+    }
     $backpropagated = false;
     foreach ($nodes as $node) {
         if (trim((string)$node['inherited']) !== '') {
@@ -2093,6 +2172,7 @@ function research_board(PDO $db, string $slug): array
         'options' => research_options_list($db),
         'options_note' => (string)(research_meta($db)['options_note'] ?? ''),
         'options_snapshot' => research_options_snapshot($nodes),
+        'suggestions' => research_suggestions_list($db),
         'direction' => $directed ? ['id' => (int)$directed['id'], 'text' => (string)$directed['direction']] : null,
         'constraints' => research_constraints($db),
         'best' => $best,
@@ -2132,8 +2212,48 @@ function research_options_packet(PDO $db, string $slug): array
         'scope' => (string)$meta['scope'],
         'hypotheses' => research_status_view($db)['lines'],
         'constraints' => research_constraints($db),
-        'message' => 'The brief can be answered. Call commit once with kind options. Each option is a finished prototype or the best business solution under the current goal and requirements. Pass title, fit, cost, and uncertain. Do not add a hypothesis. Do not keep branching because more papers exist. Then stop. {"action":"commit","name":"' . $slug . '","kind":"options","options":[{"title":"one option","fit":"how it meets the brief","cost":"what it needs","uncertain":"what is still open"}]}',
+        'options' => research_options_list($db),
+        'message' => 'The brief can be answered. Call commit once with kind options. Each item is a suggested solution or design under the current goal and requirements. Write title and fit in plain language. Pass title, fit, cost, and uncertain. These stay drafts. Do not add a hypothesis. Then stop. {"action":"commit","name":"' . $slug . '","kind":"options","options":[{"title":"one design","fit":"how it meets the brief","cost":"what it needs","uncertain":"what is still open"}]}',
     ];
+}
+
+function research_improve_packet(PDO $db, string $slug): array
+{
+    $meta = research_meta($db);
+    return [
+        'name' => $slug,
+        'stage' => 'improve',
+        'question' => (string)$meta['question'],
+        'scope' => (string)$meta['scope'],
+        'hypotheses' => research_status_view($db)['lines'],
+        'constraints' => research_constraints($db),
+        'options' => research_options_list($db),
+        'message' => 'The suggested designs are still drafts. Call commit once. Add up to five falsification queries for what is still uncertain, or a child idea if a design gap needs checking. If you only add queries, pass hypotheses as an empty list. Do not treat the designs as final. Then stop. {"action":"commit","name":"' . $slug . '","kind":"reflect","hypotheses":[],"queries":["one plain search"]}',
+    ];
+}
+
+function research_suggest(PDO $db, string $slug, array $args): void
+{
+    $text = trim((string)($args['text'] ?? $args['suggestion'] ?? $args['note'] ?? $args['message'] ?? ''));
+    if ($text === '') {
+        research_out(['message' => 'Pass text with the suggestion.'], 1);
+    }
+    if (strlen($text) > 1000) {
+        research_out(['message' => 'Shorten the suggestion.'], 1);
+    }
+    $list = research_suggestions_list($db);
+    $list[] = $text;
+    if (count($list) > 20) {
+        $list = array_slice($list, -20);
+    }
+    $db->prepare('UPDATE meta SET suggestions = ? WHERE id = 1')
+        ->execute([json_encode($list, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+    research_out([
+        'name' => $slug,
+        'suggestions' => $list,
+        'message' => 'Suggestion saved. The next research pass can use it.',
+        'view' => research_status_view($db),
+    ]);
 }
 
 function research_conclude_packet(PDO $db, string $slug): array

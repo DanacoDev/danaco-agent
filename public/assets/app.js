@@ -623,94 +623,37 @@
         researchOptionCards() {
           const board = this.researchBoard;
           if (!board) return [];
-          if (board.options_state === 'proposed' || board.options_state === 'accepted') {
-            return Array.isArray(board.options) ? board.options : [];
-          }
+          if (Array.isArray(board.options) && board.options.length) return board.options;
           return Array.isArray(board.options_snapshot) ? board.options_snapshot : [];
         },
         researchMap() {
-          const board = this.researchBoard;
-          const tree = (board && board.tree) || [];
-          const mission = {
-            id: 'mission',
-            parent_id: 0,
-            goal: true,
-            statement: (board && (board.title || board.name)) || '',
-            question: (board && board.question) || '',
-            scope: (board && board.scope) || '',
-            status: 'goal',
-            confidence: '',
-            insight: '',
-            direction: '',
-            inherited: '',
-            falsification: '',
-            claims: [],
-            children: tree
+          return { nodes: [], edges: [], width: 0, height: 0 };
+        },
+        researchBranches() {
+          const tree = (this.researchBoard && this.researchBoard.tree) || [];
+          const clip = (text) => {
+            const value = String(text || '').replace(/#\d+\s*/g, '').trim();
+            return value.length > 280 ? value.slice(0, 277) + '...' : value;
           };
-          const roots = board ? [mission] : [];
-          const nodes = [];
-          const width = 580;
-          const height = 44;
-          const gapX = 68;
-          const gapY = 14;
-          const pad = 28;
-          let row = 0;
-          const place = (node, depth) => {
-            const children = node.children || [];
-            if (!children.length) {
-              const at = row;
-              row += 1;
-              nodes.push(Object.assign({}, node, { depth: depth, row: at }));
-              return at;
-            }
-            const rows = children.map((child) => place(child, depth + 1));
-            const at = (rows[0] + rows[rows.length - 1]) / 2;
-            nodes.push(Object.assign({}, node, { depth: depth, row: at }));
-            return at;
+          const walk = (node, bag) => {
+            bag.push(node);
+            (node.children || []).forEach((child) => walk(child, bag));
           };
-          roots.forEach((node) => place(node, 0));
-          let maxDepth = 0;
-          nodes.forEach((node) => {
-            node.x = pad + node.depth * (width + gapX);
-            node.y = pad + node.row * (height + gapY);
-            node.w = width;
-            node.h = height;
-            if (node.depth > maxDepth) maxDepth = node.depth;
+          return tree.map((root) => {
+            const nodes = [];
+            walk(root, nodes);
+            const checking = nodes.filter((node) => node.status === 'testing').map((node) => node.statement).filter(Boolean);
+            const held = nodes.filter((node) => node.status === 'supported' || node.status === 'narrowed').map((node) => node.insight || node.statement).filter(Boolean);
+            const ruled = nodes.filter((node) => node.status === 'refuted' || node.status === 'parked').map((node) => node.insight || node.statement).filter(Boolean);
+            return {
+              id: root.id,
+              title: root.statement || 'Branch',
+              summary: clip(root.insight || root.inherited || (checking.length ? 'This branch is still being checked.' : '')),
+              checking: clip(checking.slice(0, 3).join(' · ')),
+              held: clip(held.slice(0, 3).join(' · ')),
+              ruled: clip(ruled.slice(0, 3).join(' · '))
+            };
           });
-          let mapW = pad + (maxDepth + 1) * (width + gapX) + pad;
-          let mapH = Math.max(pad * 2 + height, pad + row * (height + gapY));
-          const open = this.researchSelected ? nodes.find((node) => node.id === this.researchSelected) : null;
-          if (open) {
-            const idea = this.researchIdeaOpen && this.researchIdeaParent === open.id;
-            open.w = width;
-            open.h = this.researchOpenHeight > height ? this.researchOpenHeight : (idea ? 220 : (open.goal ? 160 : 220));
-            mapW = Math.max(mapW, open.x + open.w + pad);
-            mapH = Math.max(mapH, open.y + open.h + pad);
-          }
-          const byId = {};
-          nodes.forEach((node) => { byId[node.id] = node; });
-          const edges = [];
-          const anchor = height / 2;
-          nodes.forEach((node) => {
-            if (node.goal) return;
-            const parent = byId[node.parent_id] || byId.mission;
-            if (!parent) return;
-            const x1 = parent.x + width;
-            const y1 = parent.y + anchor;
-            const x2 = node.x;
-            const y2 = node.y + anchor;
-            const bend = Math.max(28, (x2 - x1) / 2);
-            edges.push({
-              id: parent.id + '-' + node.id,
-              d: 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + bend) + ' ' + y1 + ', ' + (x2 - bend) + ' ' + y2 + ', ' + x2 + ' ' + y2
-            });
-          });
-          return {
-            nodes: nodes,
-            edges: edges,
-            width: mapW,
-            height: mapH
-          };
         },
         researchNodes() {
           const out = [];
@@ -760,21 +703,19 @@
         },
         researchCanReport() {
           if (!this.researchBoard) return false;
-          return this.researchGroups.conclusions.length > 0 || this.researchOptionCards.length > 0 || this.researchGroups.results.length > 0;
+          return this.researchBranches.length > 0 || this.researchOptionCards.length > 0;
         },
         researchProgress() {
           const board = this.researchBoard;
           if (!board) return '';
-          const groups = this.researchGroups;
-          if (board.options_state === 'accepted') return 'Accepted. Edit the brief if the budget or requirements should change, then research continues.';
-          if (board.options_state === 'proposed') return 'Waiting for you to review the proposed options.';
           if (!board.active && !board.running) {
-            return this.researchNodes.length ? 'This mission is off.' : 'Start the mission to propose the first ideas.';
+            return this.researchBranches.length ? 'Stopped. Suggested designs stay as drafts until work starts again.' : 'Start the mission to open the first branches.';
           }
-          if (groups.testing.length) return 'Still gathering evidence. Checking: ' + groups.testing[0].statement;
+          const checking = this.researchNodes.find((node) => node.status === 'testing');
+          if (checking) return 'Researching. Checking: ' + checking.statement;
+          if (this.researchOptionCards.length) return 'Researching. Improving the current designs.';
           if (board.phase === 'ideate') return 'The next pass will add ideas.';
           if (board.phase === 'test') return 'Reading sources.';
-          if (board.phase === 'observe') return 'Watching for a next step.';
           if (board.running) return 'Working.';
           return 'Starting.';
         }
@@ -819,12 +760,6 @@
           handler() { this.rememberProjectForm(); },
           deep: true
         },
-        researchSelected() {
-          this.$nextTick(() => this.researchFitOpen());
-        },
-        researchIdeaOpen() {
-          this.$nextTick(() => this.researchFitOpen());
-        }
       },
       mounted() {
         window.addEventListener('hashchange', () => this.onHash());
@@ -1132,15 +1067,6 @@
           try {
             const data = await this.api('/api/research/board?project_id=' + this.projectId + '&name=' + encodeURIComponent(this.researchSlug));
             this.researchBoard = data;
-            if (this.researchDash === 'review') this.researchDash = 'ideas';
-            const ids = this.researchMap.nodes.map((node) => node.id);
-            if (this.researchSelected && !ids.includes(this.researchSelected)) {
-              this.researchSelected = 0;
-            }
-            if (!this.researchDirectionFocused) {
-              const node = this.researchMap.nodes.find((item) => item.id === this.researchSelected);
-              this.researchDirection = node ? (node.direction || '') : '';
-            }
           } catch (error) {
             if (!quiet) this.researchError = error.message;
           }
@@ -1216,14 +1142,6 @@
             });
             this.researchBriefOpen = false;
             await this.loadResearchBoard();
-            if (this.researchBoard && !this.researchBoard.active && this.researchSlug) {
-              await this.api('/api/research/run', {
-                method: 'POST',
-                body: { project_id: this.projectId, name: this.researchSlug }
-              });
-              this.researchPoll = 0;
-              await this.loadResearch();
-            }
           } catch (error) {
             this.researchError = error.message;
           } finally {
@@ -1328,7 +1246,7 @@
           if (!board || !this.researchCanReport || !this.researchSlug) return;
           const title = String(board.title || board.name || this.researchSlug);
           const slug = String(this.researchSlug);
-          const message = 'Write a report of the main results and designs for the research mission "' + title + '".\n\nThe mission slug is ' + slug + '. Read it with research_loop before you write. Cover the goal, the requirements, every conclusion that held up, the finished options or designs, and what was ruled out.\n\nSave the report as a PDF in this project.';
+          const message = 'Write a report of the current solutions and designs for the research mission "' + title + '".\n\nThe mission slug is ' + slug + '. Read it with research_loop before you write. Cover the goal, the requirements, every suggested solution or design, the branch summaries, and what was ruled out.\n\nSave the report as a PDF in this project.';
           if (this.tab !== 'chat') this.setTab('chat');
           this.draft = message;
           this.fitComposer();
@@ -1523,7 +1441,7 @@
               body: {
                 project_id: this.projectId,
                 name: this.researchSlug,
-                id: id,
+                id: 0,
                 message: text,
                 history: history
               }
@@ -1661,7 +1579,6 @@
           this.researchSelected = 0;
           this.researchError = '';
           this.researchFormOpen = false;
-          this.researchTreeOpen = false;
           this.researchDash = 'ideas';
           this.replyId = null;
           this.streamError = '';

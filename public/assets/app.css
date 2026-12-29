@@ -842,9 +842,15 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
   padding: 16px;
 }
 .research-goal p { margin: 0; }
-.research-brief { white-space: pre-wrap; }
-.research-goal .muted { margin-top: 6px; }
+.research-brief { white-space: pre-wrap; padding-right: 36px; }
+.research-goal .muted { margin-top: 6px; padding-right: 36px; }
 .research-goal .btn { margin-top: 10px; }
+.research-goal-edit {
+  position: absolute; top: 12px; right: 12px;
+  width: 32px; height: 32px; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: 10px; background: transparent; color: var(--gold-text);
+}
+.research-goal-edit .ico { width: 16px; height: 16px; }
 .research-options { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
 .research-option h3 { margin: 0 0 4px; font-size: 1rem; }
 .research-option p { margin: 0; }
@@ -890,6 +896,10 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
 .research-tree-body { position: absolute; inset: 0; }
 .research-tree-body .research-canvas { position: absolute; inset: 0; height: auto; min-height: 0; }
 .research-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); font-size: 0.88rem; }
+.research-progress .research-report {
+  margin-left: auto; padding: 8px 14px; border: 0; border-radius: 12px;
+  background: var(--gold); color: var(--gold-ink); font-weight: 650;
+}
 .research-dash { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .research-dash button {
   padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted);
@@ -904,10 +914,6 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
 .research-card { position: relative; padding: 12px 14px; min-height: 0; }
 .research-card.is-answer { border-color: var(--ok); }
 .research-answer { margin: 0; color: var(--ok); font-weight: 650; }
-.research-card:has(.research-actions:not(.is-locate)) h3,
-.research-card:has(.research-actions:not(.is-locate)) .research-edit,
-.research-card:has(.research-actions:not(.is-locate)) h3 + p { padding-right: 264px; }
-.research-card:has(.research-actions) .research-card-mark { max-width: calc(100% - 264px); }
 .research-card-mark { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; min-width: 0; }
 .research-card-mark .research-branch { margin: 0; max-width: 100%; }
 .research-ask { width: min(640px, 100%); max-height: calc(100dvh - 36px); display: flex; flex-direction: column; }
