@@ -705,6 +705,27 @@
           if (!this.researchBoard) return false;
           return this.researchBranches.length > 0 || this.researchOptionCards.length > 0;
         },
+        researchLive() {
+          const board = this.researchBoard;
+          return !!(board && (board.active || board.running));
+        },
+        researchLatestFinding() {
+          const nodes = this.researchNodes.filter((node) => String(node.insight || '').trim() !== '');
+          if (!nodes.length) return '';
+          nodes.sort((a, b) => Number(b.id) - Number(a.id));
+          const text = String(nodes[0].insight || '').replace(/#\d+\s*/g, '').trim();
+          return text.length > 220 ? text.slice(0, 217) + '...' : text;
+        },
+        researchLatestPass() {
+          const raw = String((this.researchBoard && this.researchBoard.latest_pass) || '').trim();
+          if (!raw) return '';
+          const prefix = this.researchSlug ? 'Research ' + this.researchSlug : '';
+          let text = raw;
+          if (prefix && text.indexOf(prefix) === 0) {
+            text = text.slice(prefix.length).replace(/^\s*[·\-]\s*/, '').trim();
+          }
+          return text;
+        },
         researchProgress() {
           const board = this.researchBoard;
           if (!board) return '';
@@ -712,10 +733,10 @@
             return this.researchBranches.length ? 'Stopped. Suggested designs stay as drafts until work starts again.' : 'Start the mission to open the first branches.';
           }
           const checking = this.researchNodes.find((node) => node.status === 'testing');
-          if (checking) return 'Researching. Checking: ' + checking.statement;
-          if (this.researchOptionCards.length) return 'Researching. Improving the current designs.';
-          if (board.phase === 'ideate') return 'The next pass will add ideas.';
-          if (board.phase === 'test') return 'Reading sources.';
+          if (checking) return 'Working. Checking: ' + checking.statement;
+          if (this.researchOptionCards.length) return 'Working. Improving the current designs.';
+          if (board.phase === 'ideate') return 'Working. The next pass will add ideas.';
+          if (board.phase === 'test') return 'Working. Reading sources.';
           if (board.running) return 'Working.';
           return 'Starting.';
         }
@@ -4973,7 +4994,7 @@
               if (this.tab === 'workflows') this.loadWorkflows(true).catch(function () {});
               if (this.tab === 'research' && this.researchBoard && (this.researchBoard.active || this.researchBoard.running) && !this.researchFieldFocused()) {
                 this.researchPoll += 1;
-                if (this.researchPoll >= 3) {
+                if (this.researchPoll >= 2) {
                   this.researchPoll = 0;
                   this.loadResearchBoard(true).catch(function () {});
                 }

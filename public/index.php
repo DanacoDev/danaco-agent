@@ -549,8 +549,15 @@ header('X-Danaco: 1');
                     <p v-if="researchBoard.scope" class="muted">{{ researchBoard.scope }}</p>
                   </template>
                 </article>
-                <div class="research-progress">
-                  <span>{{ researchProgress }}</span>
+                <div class="research-status panel" :class="{ 'is-live': researchLive }">
+                  <div class="research-status-main">
+                    <span v-if="researchLive" class="spinner" aria-hidden="true"></span>
+                    <div class="research-status-copy">
+                      <p class="research-status-label">{{ researchProgress }}</p>
+                      <p v-if="researchLatestFinding" class="research-status-excerpt">Latest finding: {{ researchLatestFinding }}</p>
+                      <p v-if="researchLive && researchLatestPass" class="research-status-excerpt">Last pass: {{ researchLatestPass }}</p>
+                    </div>
+                  </div>
                   <button v-if="researchCanReport" class="btn btn-gold research-report" type="button" @click="createResearchReport">Create report</button>
                 </div>
                 <div class="research-options panel" v-if="researchOptionCards.length">

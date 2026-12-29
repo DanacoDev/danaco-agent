@@ -355,7 +355,24 @@ class Api
             return;
         }
         $payload['running'] = $this->researchRunning($projectId, $slug);
+        $payload['latest_pass'] = $this->researchLatestPass($projectId, $slug);
         $this->json($payload);
+    }
+
+    private function researchLatestPass(int $projectId, string $slug): string
+    {
+        $logs = $this->db->loopLogs($projectId, 80);
+        $prefix = 'Research ' . $slug;
+        for ($i = count($logs) - 1; $i >= 0; $i--) {
+            $line = trim((string)($logs[$i]['line'] ?? ''));
+            if ($line === '') {
+                continue;
+            }
+            if ($line === $prefix || str_starts_with($line, $prefix . ' ') || str_starts_with($line, $prefix . ' ·')) {
+                return $line;
+            }
+        }
+        return '';
     }
 
     private function researchAsk(): void
