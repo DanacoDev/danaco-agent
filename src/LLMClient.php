@@ -1310,35 +1310,7 @@ class LLMClient
 
     private function watchSplit(string $model): bool
     {
-        if ($this->offloadStopped) {
-            return true;
-        }
-        if ($this->allowsOffload()) {
-            return false;
-        }
-        if (microtime(true) < $this->splitNext) {
-            return false;
-        }
-        $this->splitNext = microtime(true) + 3;
-        $row = $this->modelRow($model);
-        if ($row === null) {
-            return false;
-        }
-        $size = (int)($row['size'] ?? 0);
-        $vram = (int)($row['size_vram'] ?? 0);
-        if ($size <= 0 || $vram <= 0) {
-            return false;
-        }
-        if ($vram >= (int)($size * 0.9)) {
-            $this->splitSeen = 0;
-            return false;
-        }
-        $this->splitSeen++;
-        if ($this->splitSeen < 2) {
-            return false;
-        }
-        $this->offloadStopped = true;
-        return true;
+        return false;
     }
 
     private function sayGpu(?callable $onNote, string $text): void
