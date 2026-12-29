@@ -194,7 +194,7 @@
           researchFormOpen: false,
           researchTreeOpen: false,
           researchDash: 'ideas',
-          researchPane: 'branches',
+          researchPane: 'solutions',
           researchForm: { title: '', question: '', limits: '' },
           researchBriefOpen: false,
           researchBriefQuestion: '',
@@ -735,7 +735,7 @@
           const board = this.researchBoard;
           if (!board) return '';
           if (!board.active && !board.running) {
-            return this.researchBranches.length ? 'Stopped. Suggested designs stay as drafts until work starts again.' : 'Start the mission to open the first branches.';
+            return this.researchBranches.length ? 'Stopped. Suggested designs stay as drafts until work starts again.' : 'Start the mission to look for solutions.';
           }
           const checking = this.researchNodes.find((node) => node.status === 'testing');
           if (checking) return 'Working. Checking: ' + checking.statement;
@@ -1102,7 +1102,7 @@
           this.researchSelected = 0;
           this.researchDirection = '';
           this.researchDash = 'ideas';
-          this.researchPane = 'branches';
+          this.researchPane = 'solutions';
           this.researchBriefOpen = false;
           await this.loadResearchBoard();
         },

@@ -600,7 +600,7 @@ function research_decode_arg($value)
 function research_commit_hint(string $slug): string
 {
     $name = $slug !== '' ? $slug : 'mission';
-    return 'Pass kind next to action. A delta is {"action":"commit","name":"' . $name . '","kind":"delta","chunk_id":25,"items":[{"kind":"reinforces","claim_id":10}]}. A reflect is {"action":"commit","name":"' . $name . '","kind":"reflect","hypotheses":[{"statement":"one full sentence","status":"proposed","parent_id":13}]}. Suggested designs are {"action":"commit","name":"' . $name . '","kind":"options","options":[{"title":"one design","fit":"how it meets the brief","cost":"what it needs","uncertain":"what is still open"}]}. kind is delta, topic, reflect, lint, or options.';
+    return 'Pass kind next to action. A delta is {"action":"commit","name":"' . $name . '","kind":"delta","chunk_id":25,"items":[{"kind":"reinforces","claim_id":10}]}. A reflect judges the existing ideas. Settle one, add falsification queries, or add a child only when those ideas are not sufficient. A reflect is {"action":"commit","name":"' . $name . '","kind":"reflect","hypotheses":[],"queries":["one plain search"]}. Suggested designs are {"action":"commit","name":"' . $name . '","kind":"options","options":[{"title":"one design","fit":"how it meets the brief","cost":"what it needs","uncertain":"what is still open"}]}. kind is delta, topic, reflect, lint, or options.';
 }
 
 function research_commit_reflect_call(string $slug, string $statement, int $parentId): string
@@ -1118,6 +1118,10 @@ function research_commit_reflect(PDO $db, array $args): array
     if ($fresh > 3) {
         throw new InvalidArgumentException('A reflect proposes at most three hypotheses.');
     }
+    $had = research_count($db, 'hypotheses');
+    if ($had > 0 && research_search_due($db) && $fresh > 0) {
+        throw new InvalidArgumentException('These hypotheses are approved. Add falsification queries. Do not add a new hypothesis in this pass.');
+    }
     $auto = research_auto_on($db);
     $conclude = research_auto_conclude($db);
     if ($auto && $conclude && $fresh > 0) {
@@ -1140,6 +1144,7 @@ function research_commit_reflect(PDO $db, array $args): array
     }
     $review = false;
     $parents = [];
+    $judged = 0;
     $rootsOk = research_count($db, 'hypotheses') === 0;
     foreach ($items as $item) {
         if (!is_array($item)) {
@@ -1244,6 +1249,9 @@ function research_commit_reflect(PDO $db, array $args): array
         }
         $db->prepare('UPDATE hypotheses SET statement = ?, status = ?, confidence = ?, claim_ids = ?, falsification = ?, needs_review = ?, insight = ? WHERE id = ?')
             ->execute([$statement, $status, $confidence, $claimIds, $falseText, $flag, $insight, $id]);
+        if ($status !== (string)$current['status']) {
+            $judged++;
+        }
         if ($auto && $status === 'parked' && (string)$current['status'] !== 'parked') {
             research_park_branch($db, $id);
         }
@@ -1273,6 +1281,12 @@ function research_commit_reflect(PDO $db, array $args): array
             research_enqueue($db, 'ingest', 20, ['chunk_id' => $chunkId, 'source_id' => $sourceId, 'query' => $query], 'ingest:chunk:' . $chunkId);
             $added++;
         }
+    }
+    if ($had > 0 && $fresh > 0 && $added === 0) {
+        throw new InvalidArgumentException('Add falsification queries for a new child.');
+    }
+    if ($had > 0 && $fresh === 0 && $added === 0 && $judged === 0) {
+        throw new InvalidArgumentException('Judge the existing ideas. Settle one, add falsification queries, or add a child only when those ideas are not sufficient.');
     }
     $meta = research_meta($db);
     $cycle = (int)$meta['cycle'] + 1;
@@ -1401,7 +1415,7 @@ function research_reflect_packet(PDO $db, string $slug): array
         ],
         'message' => research_search_due($db)
             ? 'Call commit once. Do not call next again. Do not call add. Do not call idea. These hypotheses are approved. For each testing hypothesis, add falsification queries, up to five in total. A query is searched with arxiv and the web on the next pass. Do not add a new hypothesis in this pass. Then stop.'
-            : 'Call commit once. Do not call next again. Do not call add. Do not call idea. ' . research_commit_reflect_call($slug, 'one full sentence', 13) . ' Ideate from the tree. Read constraints.lessons before a new hypothesis. A child is one full sentence, not a short title. The one-to-four-word title is only for the first roots. A child refines, corrects, or extends its parent and is a claim a source can check. A new child hangs from a testing hypothesis. A settled hypothesis gets a child only when it has a direction. A parked hypothesis gets no children. Do not restate a refuted or parked lesson. To revisit one, put counter #<id> in falsification. A new hypothesis needs parent_id, except the first three roots. A settled hypothesis needs insight. Set confidence to high when that conclusion is an answer. Use moderate when it holds but is not yet an answer. That settles only that node. Every other testing branch stays testing. That lesson is carried up the tree. Do not read a paper in this pass.',
+            : 'Call commit once. Do not call next again. Do not call add. Do not call idea. Judge the existing ideas against the goal and requirements. Settle a hypothesis that the evidence already supports, narrows, or refutes. Pass its id, status, insight, and confidence. Park a dead end. Add up to five falsification queries for ideas that still need checking. If you only add queries, pass hypotheses as an empty list. Add a child only when the existing ideas are not sufficient. A child is one full sentence, not a short title. A new child hangs from a testing hypothesis and includes parent_id. If you add a child, also add falsification queries. A settled hypothesis needs insight. Set confidence to high when that conclusion is an answer. Use moderate when it holds but is not yet an answer. That settles only that node. Every other testing branch stays testing. Read constraints.lessons. Do not restate a refuted or parked lesson. To revisit one, put counter #<id> in falsification. Do not read a paper in this pass. {"action":"commit","name":"' . $slug . '","kind":"reflect","hypotheses":[],"queries":["one plain search"]}',
     ];
 }
 
@@ -2316,7 +2330,7 @@ function research_board_nodes(PDO $db): array
 
 function research_ideate_message(int $parentId): string
 {
-    return 'Propose at most three child hypotheses under #' . $parentId . '. Each item is {"statement":"one full sentence","status":"proposed","parent_id":' . $parentId . '}. A child is one full sentence, not a short title. The one-to-four-word title is only for the first roots. A child refines, corrects, or extends that parent. It is a claim a source can check, not a repeat of the parent or of a sibling. Leave every other testing branch as testing. Read constraints.lessons. Do not restate a refuted or parked lesson. To revisit one, put counter #<id> in falsification. Then stop. Do not ingest.';
+    return 'Judge hypothesis #' . $parentId . ' first. Settle it if the evidence is enough. Add falsification queries if it still needs checking. Propose a child under #' . $parentId . ' only when that idea is not sufficient. At most three children. Each item is {"statement":"one full sentence","status":"proposed","parent_id":' . $parentId . '}. A child is one full sentence, not a short title. The one-to-four-word title is only for the first roots. A child refines, corrects, or extends that parent. It is a claim a source can check, not a repeat of the parent or of a sibling. If you add a child, also add falsification queries. Leave every other testing branch as testing. Read constraints.lessons. Do not restate a refuted or parked lesson. To revisit one, put counter #<id> in falsification. Then stop. Do not ingest.';
 }
 
 function research_hypothesis_index(PDO $db): array

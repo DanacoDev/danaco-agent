@@ -561,7 +561,7 @@ header('X-Danaco: 1');
                   </div>
                 </div>
                 <div class="research-dash">
-                  <button type="button" :class="{ active: researchPane === 'branches' }" @click="researchPane = 'branches'">Branches</button>
+                  <button type="button" :class="{ active: researchPane === 'solutions' }" @click="researchPane = 'solutions'">Solutions</button>
                   <button type="button" :class="{ active: researchPane === 'thinking' }" @click="researchPane = 'thinking'">Thinking</button>
                 </div>
                 <div v-if="researchPane === 'thinking'" class="research-thinking">
@@ -572,25 +572,18 @@ header('X-Danaco: 1');
                   <p v-if="!researchThinkingNotes.length" class="muted">No thinking recorded for this mission yet.</p>
                 </div>
                 <template v-else>
-                  <div class="research-options panel" v-if="researchOptionCards.length">
+                  <div class="research-options panel">
                     <p class="research-answer">Suggested solutions and designs</p>
-                    <p class="muted">These are drafts. They keep changing while work is on.</p>
-                    <article v-for="(option, index) in researchOptionCards" :key="index" class="research-option">
-                      <h3>{{ option.title }}</h3>
-                      <p>{{ option.fit }}</p>
-                      <p v-if="option.cost" class="muted">Needs: {{ option.cost }}</p>
-                      <p v-if="option.uncertain" class="muted">Still open: {{ option.uncertain }}</p>
-                    </article>
-                  </div>
-                  <div class="research-cards" v-memo="[researchBoard]">
-                    <p v-if="!researchBranches.length" class="muted">No branches yet. Start the mission to open the first directions.</p>
-                    <article v-for="branch in researchBranches" :key="branch.id" class="research-card panel">
-                      <h3>{{ branch.title }}</h3>
-                      <p v-if="branch.summary">{{ branch.summary }}</p>
-                      <p v-if="branch.checking" class="muted">Checking: {{ branch.checking }}</p>
-                      <p v-if="branch.held" class="muted">Held up: {{ branch.held }}</p>
-                      <p v-if="branch.ruled" class="muted">Ruled out: {{ branch.ruled }}</p>
-                    </article>
+                    <template v-if="researchOptionCards.length">
+                      <p class="muted">These are drafts. They keep changing while work is on.</p>
+                      <article v-for="(option, index) in researchOptionCards" :key="index" class="research-option">
+                        <h3>{{ option.title }}</h3>
+                        <p>{{ option.fit }}</p>
+                        <p v-if="option.cost" class="muted">Needs: {{ option.cost }}</p>
+                        <p v-if="option.uncertain" class="muted">Still open: {{ option.uncertain }}</p>
+                      </article>
+                    </template>
+                    <p v-else class="muted">No feasible solutions have been found yet.</p>
                   </div>
                 </template>
               </div>
