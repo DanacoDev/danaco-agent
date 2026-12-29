@@ -63,21 +63,62 @@ backend_port() {
 PHP_PID=""
 TICK_PID=""
 PROXY_PID=""
+SEARX_PID=""
+searx_port() {
+  local port=""
+  if [[ -f "$ROOT/data/searxng/port" ]]; then
+    port="$(tr -d '[:space:]' < "$ROOT/data/searxng/port" || true)"
+  fi
+  if [[ "$port" =~ ^[0-9]+$ ]]; then
+    echo "$port"
+  fi
+}
+searx_up() {
+  local port="$1"
+  command -v curl >/dev/null 2>&1 || return 1
+  curl -fsS --max-time 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1 && return 0
+  curl -fsS --max-time 3 "http://127.0.0.1:${port}/search?q=searxng&format=json" >/dev/null 2>&1
+}
+start_searxng() {
+  local port py
+  [[ "$(uname -s)" == "Linux" ]] || return 0
+  py="$ROOT/data/searxng/venv/bin/python"
+  if [[ ! -x "$py" || ! -f "$ROOT/data/searxng/settings.yml" || ! -f "$ROOT/data/searxng/src/searx/webapp.py" ]]; then
+    return 0
+  fi
+  port="$(searx_port)"
+  if [[ -z "$port" ]]; then
+    return 0
+  fi
+  if searx_up "$port"; then
+    return 0
+  fi
+  (
+    cd "$ROOT/data/searxng/src"
+    export SEARXNG_SETTINGS_PATH="$ROOT/data/searxng/settings.yml"
+    export SEARXNG_BIND_ADDRESS="127.0.0.1"
+    export SEARXNG_PORT="$port"
+    exec "$py" -m searx.webapp
+  ) >> "$ROOT/data/searxng.log" 2>&1 &
+  SEARX_PID=$!
+  echo "$SEARX_PID" > "$ROOT/data/searxng.pid"
+}
 cleanup() {
   trap - EXIT INT TERM
   local pid
   if [[ -n "$TICK_PID" ]]; then
     pkill -P "$TICK_PID" 2>/dev/null || true
   fi
-  for pid in "$PROXY_PID" "$PHP_PID" "$TICK_PID"; do
+  for pid in "$PROXY_PID" "$PHP_PID" "$TICK_PID" "$SEARX_PID"; do
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
     fi
   done
-  wait "$PROXY_PID" "$PHP_PID" "$TICK_PID" 2>/dev/null || true
-  rm -f "$ROOT/data/server.pid" "$ROOT/data/tick.pid"
+  wait "$PROXY_PID" "$PHP_PID" "$TICK_PID" "$SEARX_PID" 2>/dev/null || true
+  rm -f "$ROOT/data/server.pid" "$ROOT/data/tick.pid" "$ROOT/data/searxng.pid"
 }
 trap cleanup EXIT INT TERM
+start_searxng
 
 (
   while true; do

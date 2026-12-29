@@ -33,7 +33,7 @@ class CapabilityTools
     public function descriptions(int $projectId = 0): array
     {
         $lines = [];
-        $lines[] = '- web_search: args query. Optional region is a country code such as us or se, or a language and country such as en-US. Leave region out to search this server\'s country. One idea, as in a normal search box: two to four plain words. Every word must match, so extra words and synonyms make it miss. Quotes are only for one exact title of several words, plus at most one plain word. Do not quote a single word, do not stack quoted phrases, and do not use OR, AND, NOT, or parentheses to join alternatives. Search the other wording on its own. site:example.com is the only operator. Returns a title, link, and snippet. Then read a result with fetch_url. Rewrite only when the message starts with "This query was not searched" or gives a shorter query, and call once more. If the search provider rejected the request, end the run. Do not call another tool. Do not fetch pages, rewrite the query, or log research. Reply with that failure so the main agent hears it. If the results page could not be read, stop. Do not call web_search again this turn.';
+        $lines[] = '- web_search: args query. Optional region is a country code such as us or se, or a language and country such as en-US. Leave region out to search this server\'s country. Write the query as in a normal search box. Returns a title, link, and snippet. Then read a result with fetch_url. If the search is empty, try one other query. If the search provider rejected the request, end the run. Do not call another tool. Do not fetch pages, rewrite the query, or log research. Reply with that failure so the main agent hears it. If the results page could not be read, stop. Do not call web_search again this turn.';
         $lines[] = '- fetch_url: args url. Reads a public page and lists links on it. Open those links to keep crawling.';
         $lines[] = '- browse_url: args url. Opens a public page in the headless browser so scripts run, then returns the text and links. Use it when fetch_url shows an empty or unfinished page.';
         $lines[] = $this->db->fullSystemControl()
@@ -240,44 +240,28 @@ class CapabilityTools
         if ($query === '') {
             return 'Missing query.';
         }
-        $problem = $this->searchQueryProblem($query);
-        if ($problem !== '') {
-            return $problem;
-        }
         $locale = $this->searchLocale($region);
         if ($locale['error'] !== '') {
             return $locale['error'];
         }
+        $searx = $this->searxResults($query, $locale);
+        $searxBlocks = $this->searchBlocks($searx['results']);
+        if ($searxBlocks) {
+            return $this->searchAnswer($query, 'SearXNG', $locale, $searxBlocks, false, []);
+        }
         $refusals = [];
-        $sawEmpty = false;
-        $sawRows = false;
-        $partial = null;
-        $partialMissing = PHP_INT_MAX;
-        $terms = $this->queryTerms($query);
-        foreach (['DuckDuckGo', 'Bing', 'Google'] as $name) {
+        $sawEmpty = $searx['status'] === 'empty';
+        foreach (['DuckDuckGo', 'Bing'] as $name) {
             if ($name === 'Bing') {
                 $found = $this->bingResults($query, $locale);
-            } elseif ($name === 'Google') {
-                $found = $this->googleResults($query, $locale);
             } else {
                 $found = $this->duckSearch($query, $locale);
             }
-            $shown = $this->matchingResults($terms, $found['results']);
-            $blocks = $this->searchBlocks($shown);
+            $blocks = $this->searchBlocks($found['results']);
             if ($blocks) {
                 return $this->searchAnswer($query, $name, $locale, $blocks, false, []);
             }
-            if ($found['results']) {
-                $sawRows = true;
-                $ranked = $this->partialResults($terms, $found['results']);
-                $rankedBlocks = $this->searchBlocks($ranked['rows']);
-                $missingCount = count($ranked['missing']);
-                if ($rankedBlocks && !$this->partialMissesLaterTerms($terms, $ranked['missing']) && $missingCount < $partialMissing) {
-                    $partial = $this->searchAnswer($query, $name, $locale, $rankedBlocks, true, $ranked['missing']);
-                    $partialMissing = $missingCount;
-                }
-                $found['status'] = 'empty';
-            } elseif ($found['status'] === 'results') {
+            if ($found['results'] || $found['status'] === 'results') {
                 $found['status'] = 'empty';
             }
             if ($found['status'] === 'empty') {
@@ -285,9 +269,6 @@ class CapabilityTools
                 continue;
             }
             $refusals[] = $this->engineMiss($name, $found);
-        }
-        if ($partial !== null) {
-            return $partial;
         }
         if (!$sawEmpty) {
             $instant = $this->instantAnswer($query, $locale);
@@ -300,10 +281,88 @@ class CapabilityTools
             $home = 'https://' . strtolower($match[1]) . '/';
             return "No search hits for that query. Opened {$home} instead.\n\n" . $this->fetchUrl($home);
         }
-        if ($sawRows) {
-            return 'Query: ' . $query . "\nThe provider returned pages that did not use the whole query. Search once more with: " . $this->suggestedQuery($query) . '.';
-        }
         return $this->emptySearchMessage($query);
+    }
+
+    private function searxResults(string $query, array $locale): array
+    {
+        $portFile = app_config()['data_dir'] . '/searxng/port';
+        $port = is_file($portFile) ? trim((string)file_get_contents($portFile)) : '';
+        if ($port === '' || !ctype_digit($port)) {
+            return ['results' => [], 'status' => 'rejected'];
+        }
+        $url = 'http://127.0.0.1:' . $port . '/search?q=' . rawurlencode($query) . '&format=json&categories=general';
+        if ($locale['lang'] !== '' && $locale['cc'] !== '') {
+            $url .= '&language=' . rawurlencode($locale['lang'] . '-' . $locale['cc']);
+        } elseif ($locale['lang'] !== '') {
+            $url .= '&language=' . rawurlencode($locale['lang']);
+        }
+        $fetched = $this->searxFetch($url);
+        $body = (string)$fetched['body'];
+        if ($this->searchFailedToConnect($fetched)) {
+            return ['results' => [], 'status' => 'transport'];
+        }
+        if ((int)$fetched['code'] !== 200 || trim($body) === '') {
+            return ['results' => [], 'status' => 'rejected'];
+        }
+        $json = json_decode($body, true);
+        if (!is_array($json) || !isset($json['results']) || !is_array($json['results'])) {
+            return ['results' => [], 'status' => 'unparsed'];
+        }
+        $out = [];
+        $seen = [];
+        foreach ($json['results'] as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $href = trim((string)($row['url'] ?? ''));
+            $title = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags((string)($row['title'] ?? '')), ENT_QUOTES | ENT_HTML5, 'UTF-8')) ?? '');
+            $link = $this->searchResultUrl($href);
+            if ($link === '' || $title === '' || isset($seen[$link])) {
+                continue;
+            }
+            $seen[$link] = true;
+            $snippet = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags((string)($row['content'] ?? '')), ENT_QUOTES | ENT_HTML5, 'UTF-8')) ?? '');
+            $out[] = ['title' => $title, 'url' => $link, 'snippet' => $snippet];
+            if (count($out) >= 8) {
+                break;
+            }
+        }
+        if (!$out) {
+            return ['results' => [], 'status' => 'empty'];
+        }
+        return ['results' => $out, 'status' => 'results'];
+    }
+
+    private function searxFetch(string $url): array
+    {
+        $parts = parse_url($url);
+        $host = strtolower((string)($parts['host'] ?? ''));
+        $scheme = strtolower((string)($parts['scheme'] ?? ''));
+        if ($scheme !== 'http' || $host !== '127.0.0.1') {
+            return ['body' => '', 'code' => 0, 'error' => 'Local search only.'];
+        }
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return ['body' => '', 'code' => 0, 'error' => 'Could not open a request.'];
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_TIMEOUT => 30,
+            CURLOPT_CONNECTTIMEOUT => 3,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTP,
+            CURLOPT_HTTPHEADER => ['Accept: application/json'],
+        ]);
+        $body = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $error = curl_error($ch);
+        unset($ch);
+        return [
+            'body' => is_string($body) ? $body : '',
+            'code' => $code,
+            'error' => $error,
+        ];
     }
 
     private function searchAnswer(string $query, string $engine, array $locale, array $blocks, bool $partial, array $missing): string
@@ -580,24 +639,7 @@ class CapabilityTools
 
     private function emptySearchMessage(string $query): string
     {
-        $pieces = [];
-        if (preg_match_all('/"([^"]+)"/u', $query, $quoted)) {
-            foreach ($quoted[1] as $phrase) {
-                $phrase = trim((string)$phrase);
-                if ($phrase !== '') {
-                    $pieces[] = '"' . $phrase . '"';
-                }
-            }
-        }
-        $outside = trim(preg_replace('/"[^"]*"/u', ' ', $query) ?? $query);
-        foreach ($this->searchWords($outside) as $word) {
-            $pieces[] = $word;
-        }
-        if (count($pieces) > 2) {
-            array_pop($pieces);
-            return 'No web results for that query. Every word has to match, so this is narrower than a normal search. Drop the last word and search once more, with no new quotes: ' . implode(' ', $pieces) . '. If that is also empty, stop and say what you could not find. If you already have the page address, open it with fetch_url.';
-        }
-        return 'No web results contained every word of that query. The provider answered, so this is not a block and the task continues. Try one other two-word query. Do not add quotes, OR, AND, or NOT, and do not describe the search as blocked.';
+        return 'No web results for that query. The provider answered, so this is not a block and the task continues. Try one other query, or open a known page with fetch_url. Do not describe the search as blocked.';
     }
 
     private function suggestedQuery(string $query): string

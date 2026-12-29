@@ -240,6 +240,9 @@ bash "$ROOT/bin/ensure-chromium.sh" || cdeps=$?
 if [[ "$cdeps" -ne 0 && "$cdeps" -ne 10 ]]; then
   exit 1
 fi
+if [[ "$OS" == "Linux" ]]; then
+  bash "$ROOT/bin/ensure-searxng.sh" || true
+fi
 ndeps=0
 bash "$ROOT/bin/ensure-nvidia.sh" || ndeps=$?
 if [[ "$ndeps" -ne 0 && "$ndeps" -ne 10 ]]; then
@@ -1136,7 +1139,7 @@ if [[ "$MODEL_MODE" == "local" || "$MODEL_MODE" == "cpu_failsafe" ]]; then
   echo "The WebUI will open next. Chat stays closed until the model is loaded."
 fi
 
-chmod +x "$ROOT/bin/danaco" "$ROOT/bin/run-agent.sh" "$ROOT/bin/ensure-tls.sh" "$ROOT/bin/git-askpass.sh" "$ROOT/bin/save-github-credentials.sh"
+chmod +x "$ROOT/bin/danaco" "$ROOT/bin/run-agent.sh" "$ROOT/bin/ensure-tls.sh" "$ROOT/bin/ensure-searxng.sh" "$ROOT/bin/git-askpass.sh" "$ROOT/bin/save-github-credentials.sh"
 bash "$ROOT/bin/ensure-tls.sh"
 if [[ -f "$ROOT/data/tls/ca.crt" ]]; then
   echo "A local certificate was created so the address is encrypted."

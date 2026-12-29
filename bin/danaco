@@ -185,6 +185,13 @@ stop_legacy() {
     fi
     rm -f "$ROOT/data/tick.pid"
   fi
+  if [[ -f "$ROOT/data/searxng.pid" ]]; then
+    pid="$(cat "$ROOT/data/searxng.pid" 2>/dev/null || true)"
+    if [[ -n "${pid:-}" ]]; then
+      kill "$pid" 2>/dev/null || true
+    fi
+    rm -f "$ROOT/data/searxng.pid"
+  fi
   local cmd
   for pid in $(lsof -nP -iTCP:"$(app_port)" -sTCP:LISTEN -t 2>/dev/null || true); do
     cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
@@ -407,7 +414,7 @@ cli_targets() {
 
 install_cli() {
   local target
-  chmod +x "$ROOT/bin/danaco" "$ROOT/bin/run-agent.sh" "$ROOT/bin/git-askpass.sh" "$ROOT/bin/save-github-credentials.sh"
+  chmod +x "$ROOT/bin/danaco" "$ROOT/bin/run-agent.sh" "$ROOT/bin/ensure-searxng.sh" "$ROOT/bin/git-askpass.sh" "$ROOT/bin/save-github-credentials.sh"
   if [[ -d /opt/homebrew/bin && -w /opt/homebrew/bin ]]; then
     target="/opt/homebrew/bin/danaco"
     ln -sfn "$ROOT/bin/danaco" "$target"
@@ -875,6 +882,9 @@ cmd_update() {
   bash "$ROOT/bin/ensure-chromium.sh" || cdeps=$?
   ndeps=0
   bash "$ROOT/bin/ensure-nvidia.sh" || ndeps=$?
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    bash "$ROOT/bin/ensure-searxng.sh" || true
+  fi
   pstatus=0
   bash "$ROOT/bin/ensure-ollama-parallel.sh" update || pstatus=$?
   if [[ "$pstatus" -eq 10 ]]; then
