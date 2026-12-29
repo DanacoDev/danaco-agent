@@ -240,20 +240,25 @@ class CapabilityTools
         if ($query === '') {
             return 'Missing query.';
         }
+        $started = microtime(true);
         $asked = $query;
         $query = $this->searchQueryForEngine($query);
         $locale = $this->searchLocale($region);
         if ($locale['error'] !== '') {
             return $locale['error'];
         }
+        $notes = [];
+        $searxAt = microtime(true);
         $searx = $this->searxResults($query, $locale);
         $searxBlocks = $this->searchBlocks($searx['results']);
+        $notes[] = $this->searxNote($searx, count($searxBlocks), $searxAt);
         if ($searxBlocks) {
-            return $this->searchAnswer($asked, 'SearXNG', $locale, $searxBlocks, false, []);
+            return $this->searchAnswer($asked, 'SearXNG', $locale, $searxBlocks, false, [], $this->searchTrace($asked, $query, $locale, $notes, $started));
         }
         $refusals = [];
         $sawEmpty = $searx['status'] === 'empty';
         foreach (['DuckDuckGo', 'Bing'] as $name) {
+            $engineAt = microtime(true);
             if ($name === 'Bing') {
                 $found = $this->bingResults($query, $locale);
             } else {
@@ -263,32 +268,37 @@ class CapabilityTools
             if ($blocks) {
                 $terms = $this->queryTerms($query);
                 if ($terms && $this->resultTermScore($terms, $found['results']) === 0) {
+                    $notes[] = $this->engineNote($name, $found, count($blocks), $engineAt, 'none matched the query words');
                     $sawEmpty = true;
                     continue;
                 }
-                return $this->searchAnswer($asked, $name, $locale, $blocks, false, []);
+                $notes[] = $this->engineNote($name, $found, count($blocks), $engineAt);
+                return $this->searchAnswer($asked, $name, $locale, $blocks, false, [], $this->searchTrace($asked, $query, $locale, $notes, $started));
             }
+            $extra = $found['results'] ? 'no public links' : '';
             if ($found['results'] || $found['status'] === 'results') {
                 $found['status'] = 'empty';
             }
+            $notes[] = $this->engineNote($name, $found, 0, $engineAt, $extra);
             if ($found['status'] === 'empty') {
                 $sawEmpty = true;
                 continue;
             }
             $refusals[] = $this->engineMiss($name, $found);
         }
+        $trace = $this->searchTrace($asked, $query, $locale, $notes, $started);
         if (!$sawEmpty) {
             $instant = $this->instantAnswer($query, $locale);
             if ($instant !== '') {
-                return $instant;
+                return $instant . "\n\n" . $trace;
             }
-            return $this->providersRejected($refusals);
+            return $this->providersRejected($refusals) . "\n\n" . $trace;
         }
         if (preg_match('/^site:\s*([a-z0-9.-]+\.[a-z]{2,})\/?$/i', $asked, $match) && $this->hostIsPublic($match[1])) {
             $home = 'https://' . strtolower($match[1]) . '/';
-            return "No search hits for that query. Opened {$home} instead.\n\n" . $this->fetchUrl($home);
+            return "No search hits for that query. Opened {$home} instead.\n\n" . $this->fetchUrl($home) . "\n\n" . $trace;
         }
-        return $this->emptySearchMessage($asked);
+        return $this->emptySearchMessage($asked, $trace);
     }
 
     private function searchQueryForEngine(string $query): string
@@ -324,7 +334,7 @@ class CapabilityTools
         $portFile = app_config()['data_dir'] . '/searxng/port';
         $port = is_file($portFile) ? trim((string)file_get_contents($portFile)) : '';
         if ($port === '' || !ctype_digit($port)) {
-            return ['results' => [], 'status' => 'rejected'];
+            return ['results' => [], 'status' => 'rejected', 'code' => 0, 'error' => '', 'reason' => 'SearXNG is not installed', 'raw' => 0, 'kept' => 0, 'engines' => '', 'port' => ''];
         }
         $url = 'http://127.0.0.1:' . $port . '/search?q=' . rawurlencode($query) . '&format=json&categories=general';
         if ($locale['lang'] !== '' && $locale['cc'] !== '') {
@@ -334,16 +344,20 @@ class CapabilityTools
         }
         $fetched = $this->searxFetch($url);
         $body = (string)$fetched['body'];
+        $code = (int)$fetched['code'];
+        $error = (string)$fetched['error'];
         if ($this->searchFailedToConnect($fetched)) {
-            return ['results' => [], 'status' => 'transport'];
+            return ['results' => [], 'status' => 'transport', 'code' => $code, 'error' => $error, 'reason' => 'no response', 'raw' => 0, 'kept' => 0, 'engines' => '', 'port' => $port];
         }
-        if ((int)$fetched['code'] !== 200 || trim($body) === '') {
-            return ['results' => [], 'status' => 'rejected'];
+        if ($code !== 200 || trim($body) === '') {
+            return ['results' => [], 'status' => 'rejected', 'code' => $code, 'error' => $error, 'reason' => $this->searchFailureReason($fetched), 'raw' => 0, 'kept' => 0, 'engines' => '', 'port' => $port];
         }
         $json = json_decode($body, true);
         if (!is_array($json) || !isset($json['results']) || !is_array($json['results'])) {
-            return ['results' => [], 'status' => 'unparsed'];
+            return ['results' => [], 'status' => 'unparsed', 'code' => $code, 'error' => $error, 'reason' => 'could not be read', 'raw' => 0, 'kept' => 0, 'engines' => '', 'port' => $port];
         }
+        $raw = count($json['results']);
+        $engines = $this->searxEngineNotes($json);
         $out = [];
         $seen = [];
         foreach ($json['results'] as $row) {
@@ -364,9 +378,10 @@ class CapabilityTools
             }
         }
         if (!$out) {
-            return ['results' => [], 'status' => 'empty'];
+            $reason = $raw > 0 ? 'no usable links' : 'no results';
+            return ['results' => [], 'status' => 'empty', 'code' => $code, 'error' => $error, 'reason' => $reason, 'raw' => $raw, 'kept' => 0, 'engines' => $engines, 'port' => $port];
         }
-        return ['results' => $out, 'status' => 'results'];
+        return ['results' => $out, 'status' => 'results', 'code' => $code, 'error' => $error, 'reason' => '', 'raw' => $raw, 'kept' => count($out), 'engines' => $engines, 'port' => $port];
     }
 
     private function searxFetch(string $url): array
@@ -400,7 +415,7 @@ class CapabilityTools
         ];
     }
 
-    private function searchAnswer(string $query, string $engine, array $locale, array $blocks, bool $partial, array $missing): string
+    private function searchAnswer(string $query, string $engine, array $locale, array $blocks, bool $partial, array $missing, string $trace = ''): string
     {
         $head = 'Query: ' . $query;
         if ($partial) {
@@ -411,6 +426,9 @@ class CapabilityTools
             $head .= "\nOpen the best link with fetch_url. Do not search again.";
         }
         array_unshift($blocks, $head);
+        if ($trace !== '') {
+            array_splice($blocks, 1, 0, [$trace]);
+        }
         $market = $locale['market'] !== '' ? ' (' . $locale['market'] . ')' : '';
         $blocks[] = 'Results from ' . $engine . $market . '.';
         if (!$partial) {
@@ -595,6 +613,112 @@ class CapabilityTools
         return $detail;
     }
 
+    private function searchTrace(string $asked, string $sent, array $locale, array $notes, float $started): string
+    {
+        $ms = (int)round((microtime(true) - $started) * 1000);
+        $lines = ['Search trace · ' . $ms . ' ms'];
+        $lines[] = 'Asked: ' . $asked;
+        if ($sent !== $asked) {
+            $lines[] = 'Sent: ' . $sent;
+        }
+        $region = trim((string)($locale['market'] ?? ''));
+        if ($region === '') {
+            $region = trim((string)($locale['cc'] ?? ''));
+        }
+        if ($region !== '') {
+            $lang = trim((string)($locale['lang'] ?? ''));
+            $lines[] = 'Region: ' . $region . ($lang !== '' ? ' · ' . $lang : '');
+        }
+        foreach ($notes as $note) {
+            $note = trim((string)$note);
+            if ($note !== '') {
+                $lines[] = $note;
+            }
+        }
+        return implode("\n", $lines);
+    }
+
+    private function searxNote(array $searx, int $public, float $started): string
+    {
+        $ms = (int)round((microtime(true) - $started) * 1000);
+        $status = (string)($searx['status'] ?? '');
+        $parts = ['SearXNG: ' . ($status !== '' ? $status : 'unknown')];
+        $reason = trim((string)($searx['reason'] ?? ''));
+        if ($reason !== '') {
+            $parts[] = $reason;
+        }
+        $port = trim((string)($searx['port'] ?? ''));
+        if ($port !== '') {
+            $parts[] = 'port ' . $port;
+        }
+        $parts[] = 'HTTP ' . (int)($searx['code'] ?? 0);
+        $error = trim((string)($searx['error'] ?? ''));
+        if ($error !== '') {
+            $parts[] = $error;
+        }
+        $parts[] = (int)($searx['raw'] ?? 0) . ' in JSON';
+        $parts[] = (int)($searx['kept'] ?? 0) . ' parsed';
+        $parts[] = $public . ' public';
+        $engines = trim((string)($searx['engines'] ?? ''));
+        if ($engines !== '') {
+            $parts[] = 'engines ' . $engines;
+        }
+        $parts[] = $ms . ' ms';
+        return implode(' · ', $parts);
+    }
+
+    private function engineNote(string $name, array $found, int $public, float $started, string $extra = ''): string
+    {
+        $ms = (int)round((microtime(true) - $started) * 1000);
+        $status = (string)($found['status'] ?? '');
+        $parts = [$name . ': ' . ($status !== '' ? $status : 'unknown')];
+        $parts[] = 'HTTP ' . (int)($found['code'] ?? 0);
+        $reason = trim((string)($found['reason'] ?? ''));
+        if ($reason === '' && $status === 'unparsed') {
+            $reason = 'could not be read';
+        }
+        if ($reason !== '') {
+            $parts[] = $reason;
+        }
+        $error = trim((string)($found['error'] ?? ''));
+        if ($error !== '') {
+            $parts[] = $error;
+        }
+        $parsed = count($found['results'] ?? []);
+        if ($parsed > 0) {
+            $parts[] = $parsed . ' parsed';
+            $parts[] = $public . ' public';
+        }
+        if ($extra !== '') {
+            $parts[] = $extra;
+        }
+        $parts[] = $ms . ' ms';
+        return implode(' · ', $parts);
+    }
+
+    private function searxEngineNotes(array $json): string
+    {
+        $rows = $json['unresponsive_engines'] ?? [];
+        if (!is_array($rows) || $rows === []) {
+            return '';
+        }
+        $out = [];
+        foreach ($rows as $row) {
+            if (is_array($row)) {
+                $name = trim((string)($row[0] ?? $row['engine'] ?? $row['name'] ?? ''));
+                $why = trim((string)($row[1] ?? $row['error'] ?? $row['reason'] ?? ''));
+                if ($name !== '') {
+                    $out[] = $why !== '' ? $name . ' ' . $why : $name;
+                }
+                continue;
+            }
+            if (is_string($row) && trim($row) !== '') {
+                $out[] = trim($row);
+            }
+        }
+        return implode('; ', $out);
+    }
+
     private function searchQueryProblem(string $query): string
     {
         if (preg_match('/\b(?:OR|AND|NOT)\b/', $query)) {
@@ -672,9 +796,13 @@ class CapabilityTools
         return 'This query was not searched. OR, AND, and NOT are not operators here. Every word you send has to appear on the page. OR does not mean either term, and AND is already how a normal search works. Write two to four plain words for one idea, with no quotes around a single word. Try: ' . $try . '.' . $other;
     }
 
-    private function emptySearchMessage(string $query): string
+    private function emptySearchMessage(string $query, string $trace = ''): string
     {
-        return 'No web results for that query. The provider answered, so this is not a block and the task continues. Try one other query, or open a known page with fetch_url. Do not describe the search as blocked.';
+        $text = 'No web results for that query. The provider answered, so this is not a block and the task continues. Try one other query, or open a known page with fetch_url. Do not describe the search as blocked.';
+        if ($trace !== '') {
+            $text .= "\n\n" . $trace;
+        }
+        return $text;
     }
 
     private function suggestedQuery(string $query): string
