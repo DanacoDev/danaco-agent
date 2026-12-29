@@ -87,7 +87,9 @@ if ($action === 'options') {
 if ($action === 'suggest') {
     research_suggest($db, $slug, $args);
 }
-research_out(['name' => $slug, 'message' => research_status_text($db, $slug), 'view' => research_status_view($db)]);
+$view = research_status_view($db);
+unset($view['lines'], $view['open_contradictions']);
+research_out(['name' => $slug, 'message' => research_status_text($db, $slug), 'view' => $view]);
 
 function research_options_state(PDO $db): string
 {
@@ -430,17 +432,27 @@ function research_add(PDO $db, string $slug, array $args): void
     $found->execute([$dedupe]);
     $existing = $found->fetch(PDO::FETCH_ASSOC);
     if ($existing) {
-        $count = $db->prepare('SELECT COUNT(*) FROM chunks WHERE source_id = ?');
-        $count->execute([(int)$existing['id']]);
-        if ((int)$count->fetchColumn() > 0 || $text === '') {
+        $sourceId = (int)$existing['id'];
+        if (research_source_chunk_count($db, $sourceId) > 0) {
+            research_finish_ref($db, 'ingest:source:' . $sourceId);
             research_out([
                 'name' => $slug,
-                'source_id' => (int)$existing['id'],
+                'source_id' => $sourceId,
                 'existing' => true,
-                'message' => 'Source already registered as #' . (int)$existing['id'] . '.',
+                'message' => 'Source already registered as #' . $sourceId . '.',
             ]);
         }
-        $sourceId = (int)$existing['id'];
+        if ($text === '') {
+            if ($url !== '') {
+                research_enqueue($db, 'ingest', 20, ['source_id' => $sourceId, 'url' => $url], 'ingest:source:' . $sourceId);
+            }
+            research_out([
+                'name' => $slug,
+                'source_id' => $sourceId,
+                'existing' => true,
+                'message' => 'Source #' . $sourceId . ' still needs the page text. Fetch the url, then call add with name, url, title, and text.',
+            ]);
+        }
     } else {
         $status = $text === '' && $skip !== '' ? 'skipped' : 'queued';
         $insert = $db->prepare('INSERT INTO sources (title, year, authors, path, url, kind, status, skip_reason, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
@@ -465,6 +477,7 @@ function research_add(PDO $db, string $slug, array $args): void
     $chunks = research_split($text);
     if ($chunks === []) {
         $db->prepare("UPDATE sources SET status = 'skipped', skip_reason = ? WHERE id = ?")->execute(['No text could be read.', $sourceId]);
+        research_finish_ref($db, 'ingest:source:' . $sourceId);
         research_out(['name' => $slug, 'source_id' => $sourceId, 'message' => 'Source #' . $sourceId . ' skipped. No text could be read.']);
     }
     $ins = $db->prepare('INSERT INTO chunks (source_id, section, text, position) VALUES (?, ?, ?, ?)');
@@ -476,6 +489,7 @@ function research_add(PDO $db, string $slug, array $args): void
         $n++;
     }
     $db->prepare("UPDATE sources SET status = 'chunked', skip_reason = '' WHERE id = ?")->execute([$sourceId]);
+    research_finish_ref($db, 'ingest:source:' . $sourceId);
     research_out([
         'name' => $slug,
         'source_id' => $sourceId,
@@ -540,10 +554,21 @@ function research_next(PDO $db, string $slug): void
         research_next_out($db, research_reflect_packet($db, $slug));
     }
     $row = research_queue_row($db, 'ingest');
-    if ($row) {
-        research_lease($db, (int)$row['id']);
+    while ($row) {
         $payload = json_decode((string)$row['payload'], true);
-        $stage = is_array($payload) && !empty($payload['url']) && empty($payload['chunk_id']) ? 'fetch' : 'ingest';
+        $fetch = is_array($payload) && !empty($payload['url']) && empty($payload['chunk_id']);
+        if ($fetch && research_fetch_done($db, $payload)) {
+            $sourceId = (int)($payload['source_id'] ?? 0);
+            if ($sourceId > 0) {
+                research_finish_ref($db, 'ingest:source:' . $sourceId);
+            } else {
+                $db->prepare("UPDATE queue SET status = 'done' WHERE id = ?")->execute([(int)$row['id']]);
+            }
+            $row = research_queue_row($db, 'ingest');
+            continue;
+        }
+        research_lease($db, (int)$row['id']);
+        $stage = $fetch ? 'fetch' : 'ingest';
         research_next_out($db, research_packet($db, $slug, $stage, $row));
     }
     if ((int)$meta['ingest_since_reflect'] > 0 || research_search_due($db)) {
@@ -559,7 +584,7 @@ function research_next(PDO $db, string $slug): void
         'name' => $slug,
         'stage' => 'idle',
         'message' => 'Idle. No chunks and no reevaluations are waiting.',
-        'view' => $view,
+        'view' => ['title' => $view['title'], 'cycle' => $view['cycle'], 'hypotheses' => $view['hypotheses'], 'testing' => $view['testing'], 'ingest' => $view['ingest']],
     ]);
 }
 
@@ -716,7 +741,9 @@ function research_commit(PDO $db, string $slug, array $args): void
         research_out(['message' => $e->getMessage()], 1);
     }
     $result['name'] = $slug;
-    $result['view'] = research_status_view($db);
+    $view = research_status_view($db);
+    unset($view['lines'], $view['open_contradictions']);
+    $result['view'] = $view;
     research_out($result);
 }
 
@@ -949,7 +976,7 @@ function research_commit_delta(PDO $db, string $slug, array $args): array
     $open->execute();
     foreach ($open->fetchAll(PDO::FETCH_ASSOC) as $queued) {
         $payload = json_decode((string)$queued['payload'], true);
-        if (is_array($payload) && (int)($payload['source_id'] ?? 0) === $sourceId) {
+        if (is_array($payload) && (int)($payload['chunk_id'] ?? 0) > 0 && (int)($payload['source_id'] ?? 0) === $sourceId) {
             $waiting++;
         }
         if (is_array($payload) && (int)($payload['chunk_id'] ?? 0) > 0) {
@@ -1364,7 +1391,7 @@ function research_reflect_packet(PDO $db, string $slug): array
         'name' => $slug,
         'stage' => 'reflect',
         'phase' => 'ideate',
-        'hypotheses' => $view['lines'],
+        'hypotheses' => research_tree_lines($view['lines']),
         'constraints' => research_constraints($db),
         'contradictions' => $view['open_contradictions'],
         'counts' => [
@@ -1406,15 +1433,9 @@ function research_status_text(PDO $db, string $slug): string
         $lines[] = 'Hypotheses:';
         foreach ($view['lines'] as $line) {
             $parent = (int)($line['parent_id'] ?? 0);
-            $lines[] = '- #' . $line['id'] . ' parent ' . $parent . ' [' . $line['status'] . ' ' . $line['confidence'] . '] ' . $line['statement'];
-            if (trim((string)($line['insight'] ?? '')) !== '') {
-                $lines[] = '  insight: ' . $line['insight'];
-            }
+            $lines[] = '- #' . $line['id'] . ' parent ' . $parent . ' [' . $line['status'] . ' ' . $line['confidence'] . '] ' . research_clip((string)$line['statement'], 140);
             if (trim((string)($line['direction'] ?? '')) !== '') {
-                $lines[] = '  direction: ' . $line['direction'];
-            }
-            if (trim((string)($line['inherited'] ?? '')) !== '') {
-                $lines[] = '  inherited: ' . $line['inherited'];
+                $lines[] = '  direction: ' . research_clip((string)$line['direction'], 160);
             }
         }
     }
@@ -1910,7 +1931,7 @@ function research_direction_packet(PDO $db, string $slug, array $row): array
         'phase' => 'ideate',
         'parent_id' => (int)$row['id'],
         'direction' => (string)$row['direction'],
-        'hypotheses' => $view['lines'],
+        'hypotheses' => research_tree_lines($view['lines']),
         'constraints' => research_constraints($db),
         'priors' => research_priors($db, (int)$row['id']),
         'contradictions' => $view['open_contradictions'],
@@ -2210,7 +2231,7 @@ function research_options_packet(PDO $db, string $slug): array
         'stage' => 'options',
         'question' => (string)$meta['question'],
         'scope' => (string)$meta['scope'],
-        'hypotheses' => research_status_view($db)['lines'],
+        'hypotheses' => research_tree_lines(research_status_view($db)['lines']),
         'constraints' => research_constraints($db),
         'options' => research_options_list($db),
         'message' => 'The brief can be answered. Call commit once with kind options. Each item is a suggested solution or design under the current goal and requirements. Write title and fit in plain language. Pass title, fit, cost, and uncertain. These stay drafts. Do not add a hypothesis. Then stop. {"action":"commit","name":"' . $slug . '","kind":"options","options":[{"title":"one design","fit":"how it meets the brief","cost":"what it needs","uncertain":"what is still open"}]}',
@@ -2225,7 +2246,7 @@ function research_improve_packet(PDO $db, string $slug): array
         'stage' => 'improve',
         'question' => (string)$meta['question'],
         'scope' => (string)$meta['scope'],
-        'hypotheses' => research_status_view($db)['lines'],
+        'hypotheses' => research_tree_lines(research_status_view($db)['lines']),
         'constraints' => research_constraints($db),
         'options' => research_options_list($db),
         'message' => 'The suggested designs are still drafts. Call commit once. Add up to five falsification queries for what is still uncertain, or a child idea if a design gap needs checking. If you only add queries, pass hypotheses as an empty list. Do not treat the designs as final. Then stop. {"action":"commit","name":"' . $slug . '","kind":"reflect","hypotheses":[],"queries":["one plain search"]}',
@@ -2276,7 +2297,7 @@ function research_conclude_packet(PDO $db, string $slug): array
     return [
         'name' => $slug,
         'stage' => 'conclude',
-        'hypotheses' => $view['lines'],
+        'hypotheses' => research_tree_lines($view['lines']),
         'constraints' => research_constraints($db),
         'open_ids' => $open,
         'message' => 'No branch is still testing. Commit kind reflect on the existing ideas. Set ' . $which . ' to supported or narrowed. Pass its id and insight. Set confidence to high when that conclusion is an answer. Use moderate when it holds but is not yet an answer. Omit statement to keep its wording. Do not change any other idea. Do not add a new hypothesis. Then stop.',
@@ -2746,6 +2767,64 @@ function research_lease(PDO $db, int $id): void
 function research_finish_ref(PDO $db, string $ref): void
 {
     $db->prepare("UPDATE queue SET status = 'done' WHERE ref = ? AND status != 'done'")->execute([$ref]);
+}
+
+function research_source_chunk_count(PDO $db, int $sourceId): int
+{
+    $count = $db->prepare('SELECT COUNT(*) FROM chunks WHERE source_id = ?');
+    $count->execute([$sourceId]);
+    return (int)$count->fetchColumn();
+}
+
+function research_fetch_done(PDO $db, array $payload): bool
+{
+    $sourceId = (int)($payload['source_id'] ?? 0);
+    if ($sourceId <= 0) {
+        return false;
+    }
+    if (research_source_chunk_count($db, $sourceId) > 0) {
+        return true;
+    }
+    $source = research_one($db, 'SELECT status FROM sources WHERE id = ?', [$sourceId]);
+    $status = strtolower(trim((string)($source['status'] ?? '')));
+    return in_array($status, ['chunked', 'done', 'skipped'], true);
+}
+
+function research_compact_lines(array $lines): array
+{
+    $out = [];
+    foreach ($lines as $line) {
+        if (!is_array($line)) {
+            continue;
+        }
+        $row = [
+            'id' => (int)($line['id'] ?? 0),
+            'parent_id' => (int)($line['parent_id'] ?? 0),
+            'statement' => research_clip((string)($line['statement'] ?? ''), 140),
+            'status' => (string)($line['status'] ?? ''),
+            'confidence' => (string)($line['confidence'] ?? ''),
+            'needs_review' => (int)($line['needs_review'] ?? 0),
+        ];
+        $direction = trim((string)($line['direction'] ?? ''));
+        if ($direction !== '') {
+            $row['direction'] = research_clip($direction, 160);
+        }
+        $out[] = $row;
+    }
+    return $out;
+}
+
+function research_tree_lines(array $lines): array
+{
+    $out = [];
+    foreach (research_compact_lines($lines) as $line) {
+        $text = '#' . $line['id'] . ' parent ' . $line['parent_id'] . ' [' . $line['status'] . ' ' . $line['confidence'] . '] ' . $line['statement'];
+        if (!empty($line['direction'])) {
+            $text .= ' direction: ' . $line['direction'];
+        }
+        $out[] = $text;
+    }
+    return $out;
 }
 
 function research_topic_id(PDO $db, string $title, int $cycle): int
