@@ -1706,8 +1706,8 @@ TXT;
                     if ($name === 'research_loop') {
                         $tools[$name] = function (array $args) use ($handler): string {
                             $action = strtolower(trim((string)($args['action'] ?? '')));
-                            if (in_array($action, ['add', 'next', 'commit', 'review'], true)) {
-                                return 'The research loop runs this pass. Do not call research_loop action ' . $action . '. The mission stays in its database, not in this chat. Use status for the tree, or read for a source or a page. Use active to turn it on or off.';
+                            if (in_array($action, ['add', 'next', 'commit', 'review', 'options'], true)) {
+                                return 'The research loop runs this pass. Do not call research_loop action ' . $action . '. The mission stays in its database, not in this chat. Use status for the tree, or read for a source or a page. Use active to turn it on or off. Use brief to change the goal or the requirements.';
                             }
                             return $handler($args);
                         };

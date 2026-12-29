@@ -193,8 +193,12 @@
           researchBusy: false,
           researchFormOpen: false,
           researchTreeOpen: false,
-          researchDash: 'review',
+          researchDash: 'ideas',
           researchForm: { title: '', question: '', limits: '' },
+          researchBriefOpen: false,
+          researchBriefQuestion: '',
+          researchBriefScope: '',
+          researchSendNote: '',
           researchSelected: 0,
           researchDirection: '',
           researchDirectionFocused: false,
@@ -970,7 +974,7 @@
           try {
             const data = await this.api('/api/research/board?project_id=' + this.projectId + '&name=' + encodeURIComponent(this.researchSlug));
             this.researchBoard = data;
-            if (data.auto && this.researchDash === 'review') this.researchDash = 'ideas';
+            if (this.researchDash === 'review') this.researchDash = 'ideas';
             const ids = this.researchMap().nodes.map((node) => node.id);
             if (this.researchSelected && !ids.includes(this.researchSelected)) {
               this.researchSelected = 0;
@@ -987,7 +991,8 @@
           this.researchSlug = name;
           this.researchSelected = 0;
           this.researchDirection = '';
-          this.researchDash = 'review';
+          this.researchDash = 'ideas';
+          this.researchBriefOpen = false;
           await this.loadResearchBoard();
         },
         async createResearch() {
@@ -995,17 +1000,13 @@
           this.researchError = '';
           this.researchBusy = true;
           try {
-            let question = String(this.researchForm.question || '').trim();
-            const limits = String(this.researchForm.limits || '').trim();
-            if (limits !== '') {
-              question += '\n\nRequirements:\n' + limits;
-            }
             const data = await this.api('/api/research/mission', {
               method: 'POST',
               body: {
                 project_id: this.projectId,
                 title: this.researchForm.title,
-                question: question
+                question: String(this.researchForm.question || '').trim(),
+                scope: String(this.researchForm.limits || '').trim()
               }
             });
             this.researchForm = { title: '', question: '', limits: '' };
@@ -1035,21 +1036,74 @@
             this.researchBusy = false;
           }
         },
-        async toggleResearchAuto() {
-          if (this.researchBusy || !this.researchSlug || !this.researchBoard) return;
+        editResearchBrief() {
+          if (!this.researchBoard) return;
+          this.researchBriefQuestion = this.researchBoard.question || '';
+          this.researchBriefScope = this.researchBoard.scope || '';
+          this.researchBriefOpen = true;
+        },
+        async saveResearchBrief() {
+          if (this.researchBusy || !this.researchSlug) return;
           this.researchError = '';
           this.researchBusy = true;
           try {
-            await this.api('/api/research/auto', {
+            await this.api('/api/research/brief', {
               method: 'POST',
-              body: { project_id: this.projectId, name: this.researchSlug, on: this.researchBoard.auto ? 0 : 1 }
+              body: {
+                project_id: this.projectId,
+                name: this.researchSlug,
+                question: String(this.researchBriefQuestion || '').trim(),
+                scope: String(this.researchBriefScope || '').trim()
+              }
             });
+            this.researchBriefOpen = false;
             await this.loadResearchBoard();
           } catch (error) {
             this.researchError = error.message;
           } finally {
             this.researchBusy = false;
           }
+        },
+        researchOptionCards() {
+          const board = this.researchBoard;
+          if (!board) return [];
+          if (board.options_state === 'proposed' || board.options_state === 'accepted') {
+            return Array.isArray(board.options) ? board.options : [];
+          }
+          return Array.isArray(board.options_snapshot) ? board.options_snapshot : [];
+        },
+        async decideResearchOptions(decision) {
+          if (this.researchBusy || !this.researchSlug) return;
+          let note = '';
+          if (decision === 'sendback') {
+            note = window.prompt('What should change before the next options?', '') || '';
+          }
+          this.researchError = '';
+          this.researchBusy = true;
+          try {
+            await this.api('/api/research/options', {
+              method: 'POST',
+              body: { project_id: this.projectId, name: this.researchSlug, decision: decision, note: note }
+            });
+            await this.loadResearch();
+          } catch (error) {
+            this.researchError = error.message;
+          } finally {
+            this.researchBusy = false;
+          }
+        },
+        async writeResearchOptions() {
+          const board = this.researchBoard;
+          const options = this.researchOptionCards();
+          if (!board || !options.length || !this.researchSlug) return;
+          const title = String(board.title || board.name || this.researchSlug);
+          const lines = options.map((option, index) => (index + 1) + '. ' + option.title + ': ' + option.fit + (option.cost ? ' Cost: ' + option.cost : '') + (option.uncertain ? ' Still open: ' + option.uncertain : ''));
+          const message = 'Write up the current options for the research mission "' + title + '".\n\nThe mission slug is ' + this.researchSlug + '. Read it with research_loop before you write. Cover the goal, the requirements, and these options:\n\n' + lines.join('\n') + '\n\nSave the write-up as a PDF in this project.';
+          if (this.tab !== 'chat') this.setTab('chat');
+          this.draft = message;
+          this.fitComposer();
+          if (this.chatLocked) return;
+          await this.send();
         },
         async stopResearch() {
           if (this.researchBusy || !this.researchSlug) return;
@@ -1231,26 +1285,20 @@
         },
         researchDashTabs() {
           const groups = this.researchGroups();
-          const tabs = [
+          return [
             { id: 'ideas', label: 'Ideas', count: groups.testing.length + groups.parked.length },
             { id: 'conclusions', label: 'Conclusions', count: groups.conclusions.length },
             { id: 'results', label: 'Results', count: groups.results.length }
           ];
-          if (!(this.researchBoard && this.researchBoard.auto)) {
-            tabs.unshift({ id: 'review', label: 'New ideas to review', count: groups.proposed.length });
-          }
-          return tabs;
         },
         researchDashItems() {
           const groups = this.researchGroups();
-          if (this.researchDash === 'review') return groups.proposed;
           if (this.researchDash === 'conclusions') return groups.conclusions;
           if (this.researchDash === 'results') return groups.results;
           return groups.testing.concat(groups.parked);
         },
         researchDashEmpty() {
-          if (this.researchDash === 'review') return 'No new ideas to review.';
-          if (this.researchDash === 'ideas') return 'No ideas yet. Keep or park one and it shows up here.';
+          if (this.researchDash === 'ideas') return 'No ideas yet.';
           if (this.researchDash === 'conclusions') return 'No answer with high confidence yet.';
           if (this.researchDash === 'results') return 'Nothing has been ruled out or parked yet.';
           return 'Nothing is waiting on you.';
@@ -1272,21 +1320,12 @@
           const board = this.researchBoard;
           if (!board) return '';
           const groups = this.researchGroups();
-          if (board.auto && board.solution) {
-            return board.best ? 'A conclusion is ready to review.' : 'The branches are closed. No conclusion was supported.';
-          }
-          if (board.auto && groups.testing.length) return 'Autonomous. Checking: ' + groups.testing[0].statement;
-          const ideas = groups.waiting.filter((node) => node.status === 'proposed').length;
-          const review = groups.waiting.filter((node) => node.needs_review && node.status !== 'proposed').length;
-          if (review && ideas) return 'Keep each idea you want checked. A finished result is also waiting.';
-          if (review === 1) return 'A result is ready. Keep it or park it.';
-          if (review > 1) return review + ' results are ready. Keep or park each one.';
-          if (ideas === 1) return 'An idea is ready. Keep it to check that branch, or park it.';
-          if (ideas > 1) return 'Keep each idea you want checked, or park it.';
+          if (board.options_state === 'accepted') return 'Holding accepted options.';
+          if (board.options_state === 'proposed') return 'Waiting for you to review the proposed options.';
           if (!board.active && !board.running) {
             return this.researchNodes().length ? 'This mission is off.' : 'Start the mission to propose the first ideas.';
           }
-          if (groups.testing.length) return 'Checking: ' + groups.testing[0].statement;
+          if (groups.testing.length) return 'Still gathering evidence. Checking: ' + groups.testing[0].statement;
           if (board.phase === 'ideate') return 'The next pass will add ideas.';
           if (board.phase === 'test') return 'Reading sources.';
           if (board.phase === 'observe') return 'Watching for a next step.';
@@ -1457,8 +1496,8 @@
           }
         },
         openResearchAsk(item) {
-          if (!item || !item.id) return;
-          this.researchAsk = { id: item.id, statement: item.statement || '' };
+          if (!item) return;
+          this.researchAsk = { id: item.id || 0, statement: item.statement || '' };
           this.researchAskLog = [];
           this.researchAskText = '';
           this.researchAskError = '';
@@ -1623,7 +1662,7 @@
           this.researchError = '';
           this.researchFormOpen = false;
           this.researchTreeOpen = false;
-          this.researchDash = 'review';
+          this.researchDash = 'ideas';
           this.replyId = null;
           this.streamError = '';
           clearTimeout(this._chatSearchTimer);

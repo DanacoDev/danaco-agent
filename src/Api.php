@@ -47,7 +47,8 @@ class Api
         $router->add('POST', '#^/api/research/review$#', $this->guard(fn() => $this->researchReview()));
         $router->add('POST', '#^/api/research/idea$#', $this->guard(fn() => $this->researchIdea()));
         $router->add('POST', '#^/api/research/run$#', $this->guard(fn() => $this->researchRun()));
-        $router->add('POST', '#^/api/research/auto$#', $this->guard(fn() => $this->researchAuto()));
+        $router->add('POST', '#^/api/research/brief$#', $this->guard(fn() => $this->researchBrief()));
+        $router->add('POST', '#^/api/research/options$#', $this->guard(fn() => $this->researchOptions()));
         $router->add('POST', '#^/api/research/stop$#', $this->guard(fn() => $this->researchStop()));
         $router->add('POST', '#^/api/research/delete$#', $this->guard(fn() => $this->researchDelete()));
         $router->add('GET', '#^/api/messages$#', $this->guard(fn() => $this->messages()));
@@ -368,8 +369,8 @@ class Api
         }
         $id = (int)($body['id'] ?? 0);
         $question = trim((string)($body['message'] ?? ''));
-        if ($id <= 0 || $question === '' || mb_strlen($question) > 4000) {
-            $this->json(['error' => 'Ask about one idea.'], 422);
+        if ($id < 0 || $question === '' || mb_strlen($question) > 4000) {
+            $this->json(['error' => 'Ask about this mission or one idea.'], 422);
             return;
         }
         $load = $this->modelLoadStatus();
@@ -381,7 +382,7 @@ class Api
         if ($board === null) {
             return;
         }
-        $focus = $this->researchAskNode(is_array($board['tree'] ?? null) ? $board['tree'] : [], $id);
+        $focus = $id > 0 ? $this->researchAskNode(is_array($board['tree'] ?? null) ? $board['tree'] : [], $id) : ['id' => 0, 'statement' => (string)($board['title'] ?? $slug), 'status' => 'mission'];
         if ($focus === null) {
             $this->json(['error' => 'That idea is not on this mission.'], 404);
             return;
@@ -406,7 +407,10 @@ class Api
         }
         $messages = [[
             'role' => 'system',
-            'content' => "You answer questions about one research idea. The notes below are that idea and the tree. To check the mission notes or a stored source, call research_loop with action read and name " . $slug . ". Omit source_id to list the sources and the notes. Pass source_id to read that source. Pass chunk_id to read one page. Do not call another action or another skill. Do not search the web. Do not change the mission. Answer from the notes and those sources. If they do not say, say that they do not say. Reply in plain sentences.\n\nWhen you need a lookup, emit exactly this and stop:\n<<tool>>\n{\"name\":\"research_loop\",\"args\":{\"action\":\"read\",\"name\":\"" . $slug . "\"}}\n<<end>>\n\n" . $this->researchAskNotes($board, $focus),
+            'content' => ($id > 0
+                ? "You answer questions about one research idea. The notes below are that idea and the tree."
+                : "You answer questions about this research mission. The notes below are the brief, the tree, and the finished options.")
+                . " To check the mission notes or a stored source, call research_loop with action read and name " . $slug . ". Omit source_id to list the sources and the notes. Pass source_id to read that source. Pass chunk_id to read one page. Do not call another action or another skill. Do not search the web. Do not change the mission. Answer from the notes and those sources. If they do not say, say that they do not say. Reply in plain sentences.\n\nWhen you need a lookup, emit exactly this and stop:\n<<tool>>\n{\"name\":\"research_loop\",\"args\":{\"action\":\"read\",\"name\":\"" . $slug . "\"}}\n<<end>>\n\n" . $this->researchAskNotes($board, $focus),
         ]];
         foreach ($history as $turn) {
             $messages[] = $turn;
@@ -574,7 +578,33 @@ class Api
         if ($scope !== '') {
             $lines[] = 'Scope: ' . $scope;
         }
+        $state = trim((string)($board['options_state'] ?? ''));
+        $options = is_array($board['options'] ?? null) ? $board['options'] : [];
+        if ($options === [] && is_array($board['options_snapshot'] ?? null)) {
+            $options = $board['options_snapshot'];
+            $state = $state !== '' ? $state : 'snapshot';
+        }
+        if ($options !== []) {
+            $lines[] = 'Finished options' . ($state === 'snapshot' ? ', not yet proposed' : ($state !== '' ? ', ' . $state : '')) . ':';
+            foreach ($options as $option) {
+                if (!is_array($option)) {
+                    continue;
+                }
+                $lines[] = '- ' . trim((string)($option['title'] ?? '')) . ': ' . trim((string)($option['fit'] ?? ''));
+            }
+        }
         $lines[] = '';
+        if ((int)($focus['id'] ?? 0) <= 0) {
+            $lines[] = 'This question is about the mission.';
+            $lines[] = '';
+            $lines[] = 'The rest of the mission:';
+            $this->researchAskTree(is_array($board['tree'] ?? null) ? $board['tree'] : [], 0, $lines);
+            $text = implode("\n", $lines);
+            if (strlen($text) > 14000) {
+                $text = substr($text, 0, 14000);
+            }
+            return $text;
+        }
         $lines[] = 'This idea is #' . (int)($focus['id'] ?? 0) . '.';
         $lines[] = 'Statement: ' . trim((string)($focus['statement'] ?? ''));
         $lines[] = 'Status: ' . trim((string)($focus['status'] ?? ''));
@@ -722,7 +752,7 @@ class Api
         $this->json($payload);
     }
 
-    private function researchAuto(): void
+    private function researchBrief(): void
     {
         $body = $this->input();
         $projectId = (int)($body['project_id'] ?? 0);
@@ -730,10 +760,42 @@ class Api
         if ($slug === null) {
             return;
         }
-        $on = !empty($body['on']) ? 1 : 0;
-        $payload = $this->researchCall($projectId, ['action' => 'auto', 'name' => $slug, 'on' => $on]);
+        $payload = $this->researchCall($projectId, [
+            'action' => 'brief',
+            'name' => $slug,
+            'question' => trim((string)($body['question'] ?? '')),
+            'scope' => trim((string)($body['scope'] ?? '')),
+        ]);
         if ($payload === null) {
             return;
+        }
+        $this->json($payload);
+    }
+
+    private function researchOptions(): void
+    {
+        $body = $this->input();
+        $projectId = (int)($body['project_id'] ?? 0);
+        $slug = $this->researchSlug((string)($body['name'] ?? ''));
+        if ($slug === null) {
+            return;
+        }
+        $decision = strtolower(trim((string)($body['decision'] ?? '')));
+        $payload = $this->researchCall($projectId, [
+            'action' => 'options',
+            'name' => $slug,
+            'decision' => $decision,
+            'note' => trim((string)($body['note'] ?? '')),
+        ]);
+        if ($payload === null) {
+            return;
+        }
+        if ($decision === 'sendback') {
+            $project = $this->db->project($projectId);
+            if ($project) {
+                $this->researchCall($projectId, ['action' => 'active', 'name' => $slug, 'on' => 1]);
+                (new Heartbeat($this->db))->startResearch($projectId, (string)$project['folder_name'], $slug);
+            }
         }
         $this->json($payload);
     }

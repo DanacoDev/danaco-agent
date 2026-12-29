@@ -844,6 +844,10 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
 .research-goal p { margin: 0; }
 .research-brief { white-space: pre-wrap; }
 .research-goal .muted { margin-top: 6px; }
+.research-goal .btn { margin-top: 10px; }
+.research-options { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.research-option h3 { margin: 0 0 4px; font-size: 1rem; }
+.research-option p { margin: 0; }
 .research-pick { display: flex; align-items: center; min-width: 0; flex: 1 1 220px; max-width: 420px; }
 .research-pick select {
   width: 100%; min-width: 0; background: var(--field); border: 1px solid var(--line);
