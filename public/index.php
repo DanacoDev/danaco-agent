@@ -515,6 +515,7 @@ header('X-Danaco: 1');
               </label>
               <div class="view-actions">
                 <button class="btn" type="button" @click="researchFormOpen = true">New mission</button>
+                <button v-if="researchCanReport" class="btn btn-gold research-report" type="button" @click="createResearchReport">Create report</button>
                 <button v-if="researchBoard && researchBoard.active" class="btn research-icon" type="button" aria-label="Pause" :disabled="researchBusy" @click="stopResearch">
                   <svg class="ico" aria-hidden="true"><use href="#i-pause"></use></svg>
                 </button>
@@ -558,7 +559,6 @@ header('X-Danaco: 1');
                       <p v-if="researchLive && researchLatestPass" class="research-status-excerpt">Last pass: {{ researchLatestPass }}</p>
                     </div>
                   </div>
-                  <button v-if="researchCanReport" class="btn btn-gold research-report" type="button" @click="createResearchReport">Create report</button>
                 </div>
                 <div class="research-options panel" v-if="researchOptionCards.length">
                   <p class="research-answer">Suggested solutions and designs</p>

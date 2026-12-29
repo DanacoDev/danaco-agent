@@ -832,6 +832,7 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
 .research-view .view-head { flex-wrap: wrap; gap: 8px; justify-content: flex-start; }
 .research-view .view-actions { flex: none; margin-left: auto; }
 .research-view .view-actions .btn { background: #fff; border: 1px solid var(--line); }
+.research-view .view-actions .btn-gold { background: var(--gold); border-color: var(--gold); color: var(--gold-ink); font-weight: 650; }
 .research-icon {
   width: 40px; height: 40px; padding: 0; display: grid; place-items: center;
 }
@@ -897,18 +898,17 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
 .research-tree-body .research-canvas { position: absolute; inset: 0; height: auto; min-height: 0; }
 .research-status {
   display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px;
-  padding: 12px 14px; min-height: 0;
+  padding: 14px 16px; min-height: 0;
+  background: var(--sidebar); border-color: var(--sidebar-line); color: var(--sidebar-text);
 }
 .research-status.is-live { border-color: var(--gold); }
 .research-status-main { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1; }
-.research-status .spinner { margin-top: 3px; }
-.research-status-copy { min-width: 0; }
-.research-status-label { margin: 0; font-weight: 650; }
-.research-status-excerpt { margin: 4px 0 0; color: var(--muted); font-size: 0.88rem; }
-.research-status .research-report {
-  margin-left: auto; padding: 8px 14px; border: 0; border-radius: 12px;
-  background: var(--gold); color: var(--gold-ink); font-weight: 650;
+.research-status .spinner {
+  margin-top: 3px; border-color: rgba(243, 244, 246, 0.22); border-top-color: var(--gold);
 }
+.research-status-copy { min-width: 0; }
+.research-status-label { margin: 0; font-weight: 650; color: var(--sidebar-text); }
+.research-status-excerpt { margin: 4px 0 0; color: var(--sidebar-muted); font-size: 0.88rem; }
 .research-dash { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .research-dash button {
   padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted);
