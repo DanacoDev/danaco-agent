@@ -4118,6 +4118,14 @@ class Api
             $this->repairOllamaModels(false);
         }
         if (isset($target['name']) && self::hfModelName($target['name'])) {
+            $file = self::hfFileFromName($target['name']);
+            if ($file !== null) {
+                $manifest = $this->huggingfaceManifest($file);
+                if (!isset($manifest['error'])) {
+                    $this->pullHuggingFaceFile($base, $file);
+                    return;
+                }
+            }
             $final = $this->hfFinalUrlForModel($target['name']);
             if ($final === null) {
                 $this->sse('error', ['error' => 'Could not reach Hugging Face.']);
@@ -4217,6 +4225,37 @@ class Api
     private static function hfModelName(string $name): bool
     {
         return (bool)preg_match('#^(?:hf\.co|huggingface\.co|hf-mirror\.com)/#', $name);
+    }
+
+    private static function hfFileFromName(string $name): ?array
+    {
+        if (!preg_match('#^(hf\.co|huggingface\.co|hf-mirror\.com)/([^/]+)/([^/:]+)(?::(.+))?$#', $name, $match)) {
+            return null;
+        }
+        if (!self::hfName($match[2]) || !self::hfName($match[3])) {
+            return null;
+        }
+        $downloadHost = $match[1] === 'hf-mirror.com' ? 'hf-mirror.com' : 'huggingface.co';
+        $tag = $match[4] ?? 'latest';
+        $revision = 'main';
+        $path = $tag;
+        if (preg_match('#^(main|master)/(.+)$#i', $tag, $revisionMatch)) {
+            $revision = $revisionMatch[1];
+            $path = $revisionMatch[2];
+        }
+        $encodedRevision = self::encodeHfPath($revision);
+        $encodedPath = self::encodeHfPath($path);
+        if ($encodedRevision === '' || $encodedPath === '') {
+            return null;
+        }
+        return [
+            'host' => $downloadHost,
+            'user' => $match[2],
+            'repo' => $match[3],
+            'tag' => $tag,
+            'model' => $name,
+            'resolve' => 'https://' . $downloadHost . '/' . $match[2] . '/' . $match[3] . '/resolve/' . $encodedRevision . '/' . $encodedPath,
+        ];
     }
 
     private function hfFinalUrlForModel(string $name): ?string
@@ -4418,7 +4457,11 @@ class Api
     {
         $manifest = $this->huggingfaceManifest($file);
         if (isset($manifest['error']) && !str_contains(strtolower($manifest['error']), 'split') && !str_contains(strtolower($manifest['error']), 'shard')) {
-            $this->pullResolvedGguf($base, $file, $manifest['error']);
+            if (str_contains(strtolower((string)$file['tag']), '.gguf')) {
+                $this->pullResolvedGguf($base, $file, $manifest['error']);
+                return;
+            }
+            $this->sse('error', ['error' => $manifest['error']]);
             return;
         }
         if (isset($manifest['error'])) {
@@ -4484,7 +4527,11 @@ class Api
                 $this->removeTempFiles($temps);
                 return;
             }
-            $files[$kind === 'projector' ? 'mmproj.gguf' : basename((string)$file['tag'])] = $digest;
+            $filename = basename((string)$file['tag']);
+            if ($kind !== 'projector' && !str_ends_with(strtolower($filename), '.gguf')) {
+                $filename = 'model.gguf';
+            }
+            $files[$kind === 'projector' ? 'mmproj.gguf' : $filename] = $digest;
         }
         $this->removeTempFiles($temps);
         if ($files === []) {
