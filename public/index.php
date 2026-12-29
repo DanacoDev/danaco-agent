@@ -550,9 +550,9 @@ header('X-Danaco: 1');
                     <button class="btn" type="button" :disabled="researchBusy" @click="editResearchBrief">Edit brief</button>
                   </template>
                 </article>
-                <div class="research-options panel" v-if="researchOptionCards().length">
+                <div class="research-options panel" v-if="researchOptionCards.length">
                   <p class="research-answer">{{ researchBoard.options_state === 'accepted' ? 'Accepted options' : (researchBoard.options_state === 'proposed' ? 'Proposed options' : 'Current options, not yet proposed') }}</p>
-                  <article v-for="(option, index) in researchOptionCards()" :key="index" class="research-option">
+                  <article v-for="(option, index) in researchOptionCards" :key="index" class="research-option">
                     <h3>{{ option.title }}</h3>
                     <p>{{ option.fit }}</p>
                     <p v-if="option.cost" class="muted">{{ option.cost }}</p>
@@ -565,17 +565,17 @@ header('X-Danaco: 1');
                   <button class="btn" type="button" :disabled="researchBusy" @click="writeResearchOptions">Write up</button>
                 </div>
                 <div class="research-progress">
-                  <span>{{ researchProgress() }}</span>
+                  <span>{{ researchProgress }}</span>
                 </div>
                 <div class="research-dash">
-                  <button v-for="item in researchDashTabs()" :key="item.id" type="button" :class="{ active: researchDash === item.id }" @click="researchDash = item.id">
+                  <button v-for="item in researchDashTabs" :key="item.id" type="button" :class="{ active: researchDash === item.id }" @click="researchDash = item.id">
                     {{ item.label }}<span class="count">{{ item.count }}</span>
                   </button>
-                  <button v-if="researchDash === 'conclusions' && researchGroups().conclusions.length" class="btn btn-gold research-report" type="button" @click="createResearchReport">Create report</button>
+                  <button v-if="researchDash === 'conclusions' && researchGroups.conclusions.length" class="btn btn-gold research-report" type="button" @click="createResearchReport">Create report</button>
                 </div>
-                <div class="research-cards">
-                  <p v-if="!researchDashItems().length" class="muted">{{ researchDashEmpty() }}</p>
-                  <article v-for="(item, index) in researchDashItems()" :key="item.id" class="research-card panel" :class="{ 'is-answer': researchDash === 'conclusions' && index === 0 }">
+                <div class="research-cards" v-memo="[researchBoard, researchDash, researchEditId, researchEditText, researchBusy]">
+                  <p v-if="!researchDashItems.length" class="muted">{{ researchDashEmpty() }}</p>
+                  <article v-for="(item, index) in researchDashItems" :key="item.id" class="research-card panel" :class="{ 'is-answer': researchDash === 'conclusions' && index === 0 }">
                     <div class="research-card-mark">
                       <p v-if="researchDash === 'conclusions' && index === 0" class="research-answer">Most probable</p>
                       <p v-if="researchBranchTitle(item)" class="research-branch">{{ researchBranchTitle(item) }}</p>
@@ -616,14 +616,14 @@ header('X-Danaco: 1');
                   <button type="button" @click="researchZoom = Math.min(1.6, Math.round((researchZoom + 0.15) * 100) / 100)">+</button>
                 </span>
               </div>
-              <div class="research-tree-body">
+              <div class="research-tree-body" v-memo="[researchBoard, researchSelected, researchIdeaOpen, researchIdeaParent, researchIdeaText, researchStatement, researchDirection, researchZoom, researchOpenHeight, researchBusy, researchError]">
                 <div ref="researchCanvas" class="research-canvas" @pointerdown="researchPanStart" @pointermove="researchPanMove" @pointerup="researchPanEnd" @pointercancel="researchPanEnd">
-                  <div class="research-stage" :style="{ width: (researchMap().width * researchZoom) + 'px', height: (researchMap().height * researchZoom) + 'px' }">
-                    <div class="research-scale" :style="{ width: researchMap().width + 'px', height: researchMap().height + 'px', transform: 'scale(' + researchZoom + ')' }">
-                      <svg class="research-lines" :width="researchMap().width" :height="researchMap().height">
-                        <path v-for="edge in researchMap().edges" :key="edge.id" :d="edge.d"></path>
+                  <div class="research-stage" :style="{ width: (researchMap.width * researchZoom) + 'px', height: (researchMap.height * researchZoom) + 'px' }">
+                    <div class="research-scale" :style="{ width: researchMap.width + 'px', height: researchMap.height + 'px', transform: 'scale(' + researchZoom + ')' }">
+                      <svg class="research-lines" :width="researchMap.width" :height="researchMap.height">
+                        <path v-for="edge in researchMap.edges" :key="edge.id" :d="edge.d"></path>
                       </svg>
-                      <div v-for="node in researchMap().nodes" :key="node.id" class="research-node-wrap" :style="{ left: node.x + 'px', top: node.y + 'px', width: node.w + 'px', height: node.h + 'px' }">
+                      <div v-for="node in researchMap.nodes" :key="node.id" class="research-node-wrap" :style="{ left: node.x + 'px', top: node.y + 'px', width: node.w + 'px', height: node.h + 'px' }">
                         <div class="research-node" :class="['is-' + node.status, { 'is-on': researchSelected === node.id, 'is-open': researchNodeOpen(node), 'is-best': researchBoard.best && researchBoard.best.id === node.id }]" @click="selectResearchNode(node)">
                           <button type="button" class="research-node-hit" @click.stop="selectResearchNode(node)">
                             <span v-if="researchNodeOpen(node) && !node.goal && node.status !== 'testing'" class="research-chip">{{ node.status }}</span>

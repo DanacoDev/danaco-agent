@@ -619,6 +619,160 @@
         selectedStructuredTable() {
           if (!this.structuredData || this.structuredKind !== 'sqlite') return null;
           return this.structuredData.tables.find((table) => table.name === this.structuredTableName) || this.structuredData.tables[0] || null;
+        },
+        researchOptionCards() {
+          const board = this.researchBoard;
+          if (!board) return [];
+          if (board.options_state === 'proposed' || board.options_state === 'accepted') {
+            return Array.isArray(board.options) ? board.options : [];
+          }
+          return Array.isArray(board.options_snapshot) ? board.options_snapshot : [];
+        },
+        researchMap() {
+          const board = this.researchBoard;
+          const tree = (board && board.tree) || [];
+          const mission = {
+            id: 'mission',
+            parent_id: 0,
+            goal: true,
+            statement: (board && (board.title || board.name)) || '',
+            question: (board && board.question) || '',
+            scope: (board && board.scope) || '',
+            status: 'goal',
+            confidence: '',
+            insight: '',
+            direction: '',
+            inherited: '',
+            falsification: '',
+            claims: [],
+            children: tree
+          };
+          const roots = board ? [mission] : [];
+          const nodes = [];
+          const width = 580;
+          const height = 44;
+          const gapX = 68;
+          const gapY = 14;
+          const pad = 28;
+          let row = 0;
+          const place = (node, depth) => {
+            const children = node.children || [];
+            if (!children.length) {
+              const at = row;
+              row += 1;
+              nodes.push(Object.assign({}, node, { depth: depth, row: at }));
+              return at;
+            }
+            const rows = children.map((child) => place(child, depth + 1));
+            const at = (rows[0] + rows[rows.length - 1]) / 2;
+            nodes.push(Object.assign({}, node, { depth: depth, row: at }));
+            return at;
+          };
+          roots.forEach((node) => place(node, 0));
+          let maxDepth = 0;
+          nodes.forEach((node) => {
+            node.x = pad + node.depth * (width + gapX);
+            node.y = pad + node.row * (height + gapY);
+            node.w = width;
+            node.h = height;
+            if (node.depth > maxDepth) maxDepth = node.depth;
+          });
+          let mapW = pad + (maxDepth + 1) * (width + gapX) + pad;
+          let mapH = Math.max(pad * 2 + height, pad + row * (height + gapY));
+          const open = this.researchSelected ? nodes.find((node) => node.id === this.researchSelected) : null;
+          if (open) {
+            const idea = this.researchIdeaOpen && this.researchIdeaParent === open.id;
+            open.w = width;
+            open.h = this.researchOpenHeight > height ? this.researchOpenHeight : (idea ? 220 : (open.goal ? 160 : 220));
+            mapW = Math.max(mapW, open.x + open.w + pad);
+            mapH = Math.max(mapH, open.y + open.h + pad);
+          }
+          const byId = {};
+          nodes.forEach((node) => { byId[node.id] = node; });
+          const edges = [];
+          const anchor = height / 2;
+          nodes.forEach((node) => {
+            if (node.goal) return;
+            const parent = byId[node.parent_id] || byId.mission;
+            if (!parent) return;
+            const x1 = parent.x + width;
+            const y1 = parent.y + anchor;
+            const x2 = node.x;
+            const y2 = node.y + anchor;
+            const bend = Math.max(28, (x2 - x1) / 2);
+            edges.push({
+              id: parent.id + '-' + node.id,
+              d: 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + bend) + ' ' + y1 + ', ' + (x2 - bend) + ' ' + y2 + ', ' + x2 + ' ' + y2
+            });
+          });
+          return {
+            nodes: nodes,
+            edges: edges,
+            width: mapW,
+            height: mapH
+          };
+        },
+        researchNodes() {
+          const out = [];
+          const walk = (list) => {
+            (list || []).forEach((node) => {
+              out.push(node);
+              walk(node.children);
+            });
+          };
+          walk(this.researchBoard && this.researchBoard.tree);
+          return out;
+        },
+        researchNodeIndex() {
+          const byId = {};
+          this.researchNodes.forEach((node) => { byId[node.id] = node; });
+          return byId;
+        },
+        researchGroups() {
+          const nodes = this.researchNodes;
+          const testing = nodes.filter((node) => node.status === 'testing');
+          const proposed = nodes.filter((node) => node.status === 'proposed');
+          const byId = this.researchNodeIndex;
+          const conclusions = ((this.researchBoard && this.researchBoard.answers) || []).map((answer) => byId[answer.id] || answer);
+          const parked = nodes.filter((node) => node.status === 'parked');
+          const results = nodes.filter((node) => node.status === 'refuted' || node.status === 'parked');
+          const waiting = nodes.filter((node) => node.needs_review);
+          if (!testing.length) {
+            proposed.forEach((node) => {
+              if (!waiting.some((item) => item.id === node.id)) waiting.push(node);
+            });
+          }
+          return { testing: testing, proposed: proposed, parked: parked, conclusions: conclusions, results: results, waiting: waiting };
+        },
+        researchDashTabs() {
+          const groups = this.researchGroups;
+          return [
+            { id: 'ideas', label: 'Ideas', count: groups.testing.length + groups.parked.length },
+            { id: 'conclusions', label: 'Conclusions', count: groups.conclusions.length },
+            { id: 'results', label: 'Results', count: groups.results.length }
+          ];
+        },
+        researchDashItems() {
+          const groups = this.researchGroups;
+          if (this.researchDash === 'conclusions') return groups.conclusions;
+          if (this.researchDash === 'results') return groups.results;
+          return groups.testing.concat(groups.parked);
+        },
+        researchProgress() {
+          const board = this.researchBoard;
+          if (!board) return '';
+          const groups = this.researchGroups;
+          if (board.options_state === 'accepted') return 'Holding accepted options.';
+          if (board.options_state === 'proposed') return 'Waiting for you to review the proposed options.';
+          if (!board.active && !board.running) {
+            return this.researchNodes.length ? 'This mission is off.' : 'Start the mission to propose the first ideas.';
+          }
+          if (groups.testing.length) return 'Still gathering evidence. Checking: ' + groups.testing[0].statement;
+          if (board.phase === 'ideate') return 'The next pass will add ideas.';
+          if (board.phase === 'test') return 'Reading sources.';
+          if (board.phase === 'observe') return 'Watching for a next step.';
+          if (board.running) return 'Working.';
+          return 'Starting.';
         }
       },
       watch: {
@@ -975,12 +1129,12 @@
             const data = await this.api('/api/research/board?project_id=' + this.projectId + '&name=' + encodeURIComponent(this.researchSlug));
             this.researchBoard = data;
             if (this.researchDash === 'review') this.researchDash = 'ideas';
-            const ids = this.researchMap().nodes.map((node) => node.id);
+            const ids = this.researchMap.nodes.map((node) => node.id);
             if (this.researchSelected && !ids.includes(this.researchSelected)) {
               this.researchSelected = 0;
             }
             if (!this.researchDirectionFocused) {
-              const node = this.researchMap().nodes.find((item) => item.id === this.researchSelected);
+              const node = this.researchMap.nodes.find((item) => item.id === this.researchSelected);
               this.researchDirection = node ? (node.direction || '') : '';
             }
           } catch (error) {
@@ -1064,14 +1218,6 @@
             this.researchBusy = false;
           }
         },
-        researchOptionCards() {
-          const board = this.researchBoard;
-          if (!board) return [];
-          if (board.options_state === 'proposed' || board.options_state === 'accepted') {
-            return Array.isArray(board.options) ? board.options : [];
-          }
-          return Array.isArray(board.options_snapshot) ? board.options_snapshot : [];
-        },
         async decideResearchOptions(decision) {
           if (this.researchBusy || !this.researchSlug) return;
           let note = '';
@@ -1094,7 +1240,7 @@
         },
         async writeResearchOptions() {
           const board = this.researchBoard;
-          const options = this.researchOptionCards();
+          const options = this.researchOptionCards;
           if (!board || !options.length || !this.researchSlug) return;
           const title = String(board.title || board.name || this.researchSlug);
           const lines = options.map((option, index) => (index + 1) + '. ' + option.title + ': ' + option.fit + (option.cost ? ' Cost: ' + option.cost : '') + (option.uncertain ? ' Still open: ' + option.uncertain : ''));
@@ -1163,139 +1309,13 @@
             this.researchBusy = false;
           }
         },
-        researchMap() {
-          const board = this.researchBoard;
-          const tree = (board && board.tree) || [];
-          const mission = {
-            id: 'mission',
-            parent_id: 0,
-            goal: true,
-            statement: (board && (board.title || board.name)) || '',
-            question: (board && board.question) || '',
-            scope: (board && board.scope) || '',
-            status: 'goal',
-            confidence: '',
-            insight: '',
-            direction: '',
-            inherited: '',
-            falsification: '',
-            claims: [],
-            children: tree
-          };
-          const roots = board ? [mission] : [];
-          const nodes = [];
-          const width = 580;
-          const height = 44;
-          const gapX = 68;
-          const gapY = 14;
-          const pad = 28;
-          let row = 0;
-          const place = (node, depth) => {
-            const children = node.children || [];
-            if (!children.length) {
-              const at = row;
-              row += 1;
-              nodes.push(Object.assign({}, node, { depth: depth, row: at }));
-              return at;
-            }
-            const rows = children.map((child) => place(child, depth + 1));
-            const at = (rows[0] + rows[rows.length - 1]) / 2;
-            nodes.push(Object.assign({}, node, { depth: depth, row: at }));
-            return at;
-          };
-          roots.forEach((node) => place(node, 0));
-          let maxDepth = 0;
-          nodes.forEach((node) => {
-            node.x = pad + node.depth * (width + gapX);
-            node.y = pad + node.row * (height + gapY);
-            node.w = width;
-            node.h = height;
-            if (node.depth > maxDepth) maxDepth = node.depth;
-          });
-          let mapW = pad + (maxDepth + 1) * (width + gapX) + pad;
-          let mapH = Math.max(pad * 2 + height, pad + row * (height + gapY));
-          const open = this.researchSelected ? nodes.find((node) => node.id === this.researchSelected) : null;
-          if (open) {
-            const idea = this.researchIdeaOpen && this.researchIdeaParent === open.id;
-            open.w = width;
-            open.h = this.researchOpenHeight > height ? this.researchOpenHeight : (idea ? 220 : (open.goal ? 160 : 220));
-            mapW = Math.max(mapW, open.x + open.w + pad);
-            mapH = Math.max(mapH, open.y + open.h + pad);
-          }
-          const byId = {};
-          nodes.forEach((node) => { byId[node.id] = node; });
-          const edges = [];
-          const anchor = height / 2;
-          nodes.forEach((node) => {
-            if (node.goal) return;
-            const parent = byId[node.parent_id] || byId.mission;
-            if (!parent) return;
-            const x1 = parent.x + width;
-            const y1 = parent.y + anchor;
-            const x2 = node.x;
-            const y2 = node.y + anchor;
-            const bend = Math.max(28, (x2 - x1) / 2);
-            edges.push({
-              id: parent.id + '-' + node.id,
-              d: 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + bend) + ' ' + y1 + ', ' + (x2 - bend) + ' ' + y2 + ', ' + x2 + ' ' + y2
-            });
-          });
-          return {
-            nodes: nodes,
-            edges: edges,
-            width: mapW,
-            height: mapH
-          };
-        },
         researchCurrent() {
-          return this.researchMap().nodes.find((node) => node.id === this.researchSelected) || null;
+          return this.researchMap.nodes.find((node) => node.id === this.researchSelected) || null;
         },
         researchRunDisabled() {
           if (this.researchBusy || !this.researchSlug || !this.researchBoard) return true;
           if (this.researchBoard.running || this.researchBoard.waiting || this.researchBoard.idle) return true;
           return false;
-        },
-        researchNodes() {
-          const out = [];
-          const walk = (list) => {
-            (list || []).forEach((node) => {
-              out.push(node);
-              walk(node.children);
-            });
-          };
-          walk(this.researchBoard && this.researchBoard.tree);
-          return out;
-        },
-        researchGroups() {
-          const nodes = this.researchNodes();
-          const testing = nodes.filter((node) => node.status === 'testing');
-          const proposed = nodes.filter((node) => node.status === 'proposed');
-          const byId = {};
-          nodes.forEach((node) => { byId[node.id] = node; });
-          const conclusions = ((this.researchBoard && this.researchBoard.answers) || []).map((answer) => byId[answer.id] || answer);
-          const parked = nodes.filter((node) => node.status === 'parked');
-          const results = nodes.filter((node) => node.status === 'refuted' || node.status === 'parked');
-          const waiting = nodes.filter((node) => node.needs_review);
-          if (!testing.length) {
-            proposed.forEach((node) => {
-              if (!waiting.some((item) => item.id === node.id)) waiting.push(node);
-            });
-          }
-          return { testing: testing, proposed: proposed, parked: parked, conclusions: conclusions, results: results, waiting: waiting };
-        },
-        researchDashTabs() {
-          const groups = this.researchGroups();
-          return [
-            { id: 'ideas', label: 'Ideas', count: groups.testing.length + groups.parked.length },
-            { id: 'conclusions', label: 'Conclusions', count: groups.conclusions.length },
-            { id: 'results', label: 'Results', count: groups.results.length }
-          ];
-        },
-        researchDashItems() {
-          const groups = this.researchGroups();
-          if (this.researchDash === 'conclusions') return groups.conclusions;
-          if (this.researchDash === 'results') return groups.results;
-          return groups.testing.concat(groups.parked);
         },
         researchDashEmpty() {
           if (this.researchDash === 'ideas') return 'No ideas yet.';
@@ -1305,7 +1325,7 @@
         },
         async createResearchReport() {
           const board = this.researchBoard;
-          const conclusions = this.researchGroups().conclusions;
+          const conclusions = this.researchGroups.conclusions;
           if (!board || !conclusions.length || !this.researchSlug) return;
           const title = String(board.title || board.name || this.researchSlug);
           const slug = String(this.researchSlug);
@@ -1316,24 +1336,8 @@
           if (this.chatLocked) return;
           await this.send();
         },
-        researchProgress() {
-          const board = this.researchBoard;
-          if (!board) return '';
-          const groups = this.researchGroups();
-          if (board.options_state === 'accepted') return 'Holding accepted options.';
-          if (board.options_state === 'proposed') return 'Waiting for you to review the proposed options.';
-          if (!board.active && !board.running) {
-            return this.researchNodes().length ? 'This mission is off.' : 'Start the mission to propose the first ideas.';
-          }
-          if (groups.testing.length) return 'Still gathering evidence. Checking: ' + groups.testing[0].statement;
-          if (board.phase === 'ideate') return 'The next pass will add ideas.';
-          if (board.phase === 'test') return 'Reading sources.';
-          if (board.phase === 'observe') return 'Watching for a next step.';
-          if (board.running) return 'Working.';
-          return 'Starting.';
-        },
         async reviewResearchNode(id, decision) {
-          const node = this.researchNodes().find((item) => item.id === id);
+          const node = this.researchNodes.find((item) => item.id === id);
           if (!node) return;
           this.researchSelected = id;
           if (!this.researchDirectionFocused) this.researchDirection = node.direction || '';
@@ -1370,9 +1374,7 @@
           this.researchError = '';
         },
         researchBranchTitle(item) {
-          const nodes = this.researchNodes();
-          const byId = {};
-          nodes.forEach((node) => { byId[node.id] = node; });
+          const byId = this.researchNodeIndex;
           let node = byId[item.id];
           if (!node || !node.parent_id) return '';
           let guard = 0;
@@ -1384,8 +1386,7 @@
         },
         researchAncestorParked(item) {
           if (!item || item.goal || item.id === 'mission') return false;
-          const byId = {};
-          this.researchNodes().forEach((node) => { byId[node.id] = node; });
+          const byId = this.researchNodeIndex;
           let node = byId[item.id];
           let guard = 0;
           while (node && node.parent_id && byId[node.parent_id] && guard < 40) {
@@ -1541,7 +1542,7 @@
           this.researchTreeOpen = true;
           this.$nextTick(() => {
             const board = this.$refs.researchCanvas;
-            const map = this.researchMap();
+            const map = this.researchMap;
             const nodes = map.nodes || [];
             if (!board || !nodes.length) return;
             let minX = Infinity;
@@ -1581,7 +1582,7 @@
           });
         },
         selectResearchNodeId(id) {
-          const node = this.researchMap().nodes.find((item) => item.id === id);
+          const node = this.researchMap.nodes.find((item) => item.id === id);
           if (!node) return;
           this.researchTreeOpen = true;
           this.researchIdeaOpen = false;
@@ -1591,7 +1592,7 @@
           this.researchError = '';
           this.$nextTick(() => {
             const board = this.$refs.researchCanvas;
-            const placed = this.researchMap().nodes.find((item) => item.id === id);
+            const placed = this.researchMap.nodes.find((item) => item.id === id);
             if (!board || !placed) return;
             const zoom = this.researchZoom || 1;
             board.scrollLeft = Math.max(0, placed.x * zoom - 48);
@@ -3332,6 +3333,10 @@
           const el = document.activeElement;
           return !!(el && el.closest && el.closest('.tasks-view input, .tasks-view textarea'));
         },
+        researchFieldFocused() {
+          const el = document.activeElement;
+          return !!(el && el.closest && el.closest('.research-view input, .research-view textarea'));
+        },
         async reloadTasks() {
           if (this.taskLoading || this.taskFieldFocused() || this.dragStepKey || this.stepOrderSaving) return;
           const generation = (this.taskReloadGen || 0) + 1;
@@ -5050,7 +5055,7 @@
               this.refreshModelLoad(true).then(() => this.maybeSendProjectOpener()).catch(function () {});
               if (this.tab === 'tasks') this.reloadTasks();
               if (this.tab === 'workflows') this.loadWorkflows(true).catch(function () {});
-              if (this.tab === 'research' && this.researchBoard && (this.researchBoard.active || this.researchBoard.running)) {
+              if (this.tab === 'research' && this.researchBoard && (this.researchBoard.active || this.researchBoard.running) && !this.researchFieldFocused()) {
                 this.researchPoll += 1;
                 if (this.researchPoll >= 3) {
                   this.researchPoll = 0;
