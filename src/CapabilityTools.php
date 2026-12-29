@@ -417,7 +417,7 @@ class CapabilityTools
         }
         @touch($stamp);
         $log = $dir . '/searxng.log';
-        $result = Process::run(['/bin/bash', $script], $root, null, 180);
+        $result = Process::run(['/bin/bash', $script], $root, null, 300);
         $text = trim((string)($result['stdout'] ?? '') . "\n" . (string)($result['stderr'] ?? ''));
         if ($text !== '') {
             @file_put_contents($log, $text . "\n", FILE_APPEND);
@@ -436,17 +436,24 @@ class CapabilityTools
             return '';
         }
         $lines = preg_split('/\R/', $text) ?: [];
+        $useful = [];
         $last = '';
         foreach ($lines as $line) {
             $line = trim((string)$line);
-            if ($line !== '') {
-                $last = $line;
+            if ($line === '') {
+                continue;
             }
+            $last = $line;
+            if (stripos($line, 'Web search will use the fallback engines') !== false) {
+                continue;
+            }
+            $useful[] = $line;
         }
-        if ($last === '') {
+        $pick = $useful !== [] ? implode(' · ', array_slice($useful, -2)) : $last;
+        if ($pick === '') {
             return '';
         }
-        return strlen($last) > 180 ? substr($last, 0, 177) . '...' : $last;
+        return strlen($pick) > 180 ? substr($pick, 0, 177) . '...' : $pick;
     }
 
     private function searxStart(string $port): bool
@@ -581,15 +588,30 @@ class CapabilityTools
         $hay = mb_strtolower($hay);
         $score = 0;
         foreach ($terms as $term) {
-            if ($this->hayHasTerm($hay, $term)) {
+            if ($this->hayHasTerm($hay, $term) || $this->hayHasTerm($hay, $this->searchAlias($term))) {
                 $score++;
             }
         }
         return $score;
     }
 
+    private function searchAlias(string $term): string
+    {
+        $map = [
+            'reactor' => 'reaktor',
+            'prototype' => 'prototyp',
+            'energy' => 'energi',
+            'tabletop' => 'bords',
+            'fusion' => 'fusion',
+        ];
+        return $map[$term] ?? $term;
+    }
+
     private function hayHasTerm(string $hay, string $term): bool
     {
+        if ($term === '') {
+            return false;
+        }
         $quoted = preg_quote($term, '/');
         if (preg_match('/(?<![\p{L}\p{N}])' . $quoted . '(?![\p{L}\p{N}])/u', $hay)) {
             return true;
@@ -1015,7 +1037,8 @@ class CapabilityTools
         }
         $html = $this->searchFetch($page, null, $headers);
         $parsed = $this->parseBingHtml((string)$html['body']);
-        if ($parsed && (int)$html['code'] === 200) {
+        $terms = $this->queryTerms($query);
+        if ($parsed && (int)$html['code'] === 200 && (!$terms || $this->matchingResults($terms, $parsed))) {
             return $this->searchOutcome($parsed, 'results', $html);
         }
         $url = 'https://www.bing.com/search?format=rss&count=8&q=' . rawurlencode($query);

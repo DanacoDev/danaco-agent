@@ -265,9 +265,15 @@ if ! "$VENV/bin/python" -c 'import searx' >/dev/null 2>&1; then
     echo "Could not prepare the SearXNG Python environment. Web search will use the fallback engines." >&2
     exit 1
   fi
-  if ! "$VENV/bin/pip" install --use-pep517 --no-build-isolation -e "$SRC"; then
-    echo "Could not install SearXNG. Web search will use the fallback engines." >&2
+  if [[ -f "$SRC/requirements.txt" ]] && ! "$VENV/bin/pip" install -r "$SRC/requirements.txt"; then
+    echo "Could not install SearXNG requirements. Web search will use the fallback engines." >&2
     exit 1
+  fi
+  if ! "$VENV/bin/pip" install --use-pep517 --no-build-isolation -e "$SRC"; then
+    if ! "$VENV/bin/pip" install -e "$SRC"; then
+      echo "Could not install SearXNG. Web search will use the fallback engines." >&2
+      exit 1
+    fi
   fi
 fi
 
