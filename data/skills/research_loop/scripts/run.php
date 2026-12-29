@@ -1858,6 +1858,8 @@ function research_connect(string $path): PDO
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
     ]);
     $db->exec('PRAGMA foreign_keys = ON');
+    $db->exec('PRAGMA busy_timeout = 5000');
+    $db->query('PRAGMA journal_mode = WAL')->fetch();
     return $db;
 }
 

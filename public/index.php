@@ -585,6 +585,16 @@ header('X-Danaco: 1');
                     </template>
                     <p v-else class="muted">No feasible solutions have been found yet.</p>
                   </div>
+                  <div class="research-options panel">
+                    <p class="research-rejected">Rejected solutions</p>
+                    <template v-if="researchRejectedCards.length">
+                      <article v-for="card in researchRejectedCards" :key="card.id" class="research-option">
+                        <h3>{{ card.title }}</h3>
+                        <p v-if="card.insight">{{ card.insight }}</p>
+                      </article>
+                    </template>
+                    <p v-else class="muted">No solutions have been rejected yet.</p>
+                  </div>
                 </template>
               </div>
             </div>

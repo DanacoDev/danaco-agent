@@ -930,6 +930,7 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
 .research-card { position: relative; padding: 12px 14px; min-height: 0; }
 .research-card.is-answer { border-color: var(--ok); }
 .research-answer { margin: 0; color: var(--ok); font-weight: 650; }
+.research-rejected { margin: 0; color: var(--danger); font-weight: 650; }
 .research-card-mark { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; min-width: 0; }
 .research-card-mark .research-branch { margin: 0; max-width: 100%; }
 .research-ask { width: min(640px, 100%); max-height: calc(100dvh - 36px); display: flex; flex-direction: column; }

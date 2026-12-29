@@ -598,6 +598,8 @@ class Heartbeat
         }
         try {
             $pdo = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $pdo->exec('PRAGMA busy_timeout = 5000');
+            $pdo->query('PRAGMA journal_mode = WAL')->fetch();
             $have = [];
             foreach ($pdo->query('PRAGMA table_info(meta)') as $col) {
                 $have[] = (string)$col['name'];
@@ -618,6 +620,8 @@ class Heartbeat
         }
         try {
             $pdo = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $pdo->exec('PRAGMA busy_timeout = 5000');
+            $pdo->query('PRAGMA journal_mode = WAL')->fetch();
             $have = [];
             foreach ($pdo->query('PRAGMA table_info(meta)') as $col) {
                 $have[] = (string)$col['name'];

@@ -673,6 +673,19 @@
           this.researchNodes.forEach((node) => { byId[node.id] = node; });
           return byId;
         },
+        researchRejectedCards() {
+          const byId = this.researchNodeIndex;
+          return this.researchNodes.filter((node) => {
+            if (node.status === 'refuted') return true;
+            if (node.status !== 'parked') return false;
+            const parent = byId[node.parent_id];
+            return !parent || (parent.status !== 'parked' && parent.status !== 'refuted');
+          }).sort((a, b) => Number(a.id) - Number(b.id)).map((node) => ({
+            id: node.id,
+            title: String(node.statement || '').trim(),
+            insight: String(node.insight || '').trim()
+          })).filter((card) => card.title !== '');
+        },
         researchGroups() {
           const nodes = this.researchNodes;
           const testing = nodes.filter((node) => node.status === 'testing');
