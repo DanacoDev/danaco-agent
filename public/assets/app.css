@@ -853,7 +853,7 @@ a.file-cite-name { color: inherit; text-decoration: underline; }
 }
 .research-goal-edit .ico { width: 16px; height: 16px; }
 .research-options { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-.research-option h3 { margin: 0 0 4px; font-size: 1rem; }
+.research-option h3 { margin: 0 0 4px; font-size: 1rem; font-weight: 650; }
 .research-option p { margin: 0; }
 .research-pick { display: flex; align-items: center; min-width: 0; flex: 1 1 220px; max-width: 420px; }
 .research-pick select {

@@ -31,6 +31,32 @@ class PdfFile
         return 'No text could be read from this PDF, and the pages could not be opened as images. A scan needs poppler-utils (pdftoppm).';
     }
 
+    public static function plainText(string $pdf): string
+    {
+        $pdf = ltrim($pdf, "\xEF\xBB\xBF \t\r\n");
+        if (!str_starts_with($pdf, '%PDF')) {
+            $at = strpos(substr($pdf, 0, 1024), '%PDF');
+            if ($at === false) {
+                return '';
+            }
+            $pdf = substr($pdf, $at);
+        }
+        try {
+            $text = self::extract($pdf);
+        } catch (RuntimeException $e) {
+            $text = '';
+        }
+        if (self::thin($text)) {
+            $poppler = self::popplerText($pdf);
+            if (!self::thin($poppler)) {
+                $text = $poppler;
+            } elseif (trim($text) === '' && trim($poppler) !== '') {
+                $text = $poppler;
+            }
+        }
+        return trim($text);
+    }
+
     public static function writeProject(SafetyInterceptor $safety, string $folder, string $path, string $text): string
     {
         $text = trim($text);

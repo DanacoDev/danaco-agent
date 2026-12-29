@@ -34,7 +34,7 @@ class CapabilityTools
     {
         $lines = [];
         $lines[] = '- web_search: args query. Optional region is a country code such as us or se, or a language and country such as en-US. Leave region out to search this server\'s country. Write the query as in a normal search box. Returns a title, link, and snippet. Then read a result with fetch_url. If the search is empty, try one other query. If the search provider rejected the request, end the run. Do not call another tool. Do not fetch pages, rewrite the query, or log research. Reply with that failure so the main agent hears it. If the results page could not be read, stop. Do not call web_search again this turn.';
-        $lines[] = '- fetch_url: args url. Reads a public page and lists links on it. Open those links to keep crawling.';
+        $lines[] = '- fetch_url: args url. Reads a public page or PDF and lists links on a page. Open those links to keep crawling.';
         $lines[] = '- browse_url: args url. Opens a public page in the headless browser so scripts run, then returns the text and links. Use it when fetch_url shows an empty or unfinished page.';
         $lines[] = $this->db->fullSystemControl()
             ? '- run_command: args command. May use sudo. Starts in the project folder when there is one. A path that starts with / is anywhere on this computer. Do not install software. Only the main agent can install a dependency, and the user is asked first. Do not run Python. A .py file runs through run_python.'
@@ -1643,6 +1643,9 @@ class CapabilityTools
         if (trim($body) === '') {
             return 'The page returned nothing.';
         }
+        if ($this->isPdf($body)) {
+            return $this->pdfText($body);
+        }
         $json = $this->jsonBody($body, $meta);
         if ($json !== '') {
             return $json;
@@ -1658,6 +1661,24 @@ class CapabilityTools
             return $shell;
         }
         return $text;
+    }
+
+    private function isPdf(string $body): bool
+    {
+        $head = ltrim($body, "\xEF\xBB\xBF \t\r\n");
+        return str_starts_with($head, '%PDF') || str_contains(substr($body, 0, 1024), '%PDF');
+    }
+
+    private function pdfText(string $body): string
+    {
+        if (strlen($body) > 8 * 1024 * 1024) {
+            return 'That PDF is too large to read.';
+        }
+        $text = PdfFile::plainText($body);
+        if ($text === '') {
+            return 'No text could be read from this PDF.';
+        }
+        return clip_text("Text from the PDF.\n\n" . $text, 20000);
     }
 
     private function yahooDenied(string $url, array $meta, string $body): bool
@@ -1813,6 +1834,9 @@ class CapabilityTools
         $body = $this->request($url, 0, null, $final, $meta);
         if ((int)($meta['code'] ?? 0) !== 200 || trim($body) === '') {
             return null;
+        }
+        if ($this->isPdf($body)) {
+            return $this->pdfText($body);
         }
         return clip_text($body, 8000);
     }
@@ -2083,7 +2107,7 @@ class CapabilityTools
     private function skipLink(string $url): bool
     {
         $path = strtolower((string)(parse_url($url, PHP_URL_PATH) ?? ''));
-        return (bool)preg_match('/\.(?:css|js|mjs|jpg|jpeg|png|gif|svg|webp|ico|pdf|zip|gz|mp3|mp4|woff2?|ttf)$/', $path);
+        return (bool)preg_match('/\.(?:css|js|mjs|jpg|jpeg|png|gif|svg|webp|ico|zip|gz|mp3|mp4|woff2?|ttf)$/', $path);
     }
 
     private function normalizeCharset(string $html): string
@@ -2221,7 +2245,7 @@ class CapabilityTools
     private function requestHeaders(array $extraHeaders): array
     {
         $headers = [];
-        $accept = 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+        $accept = 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf;q=0.8,*/*;q=0.8';
         $language = 'Accept-Language: en,sv;q=0.8';
         foreach ($extraHeaders as $header) {
             if (stripos($header, 'Accept-Language:') === 0) {
