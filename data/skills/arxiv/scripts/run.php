@@ -48,7 +48,8 @@ function arxiv_search(array $args): void
         $start = 10000;
     }
     $sort = arxiv_sort((string)($args['sort'] ?? ''));
-    $params = ['max_results' => (string)$max, 'start' => (string)$start, 'sortBy' => $sort, 'sortOrder' => 'descending'];
+    $fetch = $id === '' && $query !== '' ? 8 : $max;
+    $params = ['max_results' => (string)$fetch, 'start' => (string)$start, 'sortBy' => $sort, 'sortOrder' => 'descending'];
     if ($id !== '') {
         $paper = arxiv_paper_id($id);
         if ($paper === '') {
@@ -59,7 +60,7 @@ function arxiv_search(array $args): void
     } else {
         $parts = [];
         if ($query !== '') {
-            $parts[] = arxiv_term('all:', $query);
+            $parts[] = arxiv_query($query);
         }
         if ($author !== '') {
             $parts[] = arxiv_term('au:', $author);
@@ -70,6 +71,9 @@ function arxiv_search(array $args): void
         $params['search_query'] = implode('+AND+', $parts);
     }
     $found = arxiv_feed($params);
+    if ($id === '' && $query !== '') {
+        $found['entries'] = array_slice(arxiv_keep_matching($found['entries'], $query), 0, $max);
+    }
     if ($found['entries'] === []) {
         echo "No papers matched.\n";
         exit(0);
@@ -225,6 +229,10 @@ function arxiv_feed(array $params): array
         $pairs[] = rawurlencode((string)$key) . '=' . $value;
     }
     $got = arxiv_get('https://export.arxiv.org/api/query?' . implode('&', $pairs), 6, null);
+    if (!$got['ok'] && arxiv_retryable($got)) {
+        sleep(3);
+        $got = arxiv_get('https://export.arxiv.org/api/query?' . implode('&', $pairs), 6, null);
+    }
     if (!$got['ok']) {
         fwrite(STDERR, $got['error'] !== '' ? $got['error'] . "\n" : "Could not reach arXiv.\n");
         exit(1);
@@ -352,11 +360,11 @@ function arxiv_pdf_text(string $url): array
 function arxiv_get(string $url, int $timeout, ?string $dest): array
 {
     if (!function_exists('curl_init')) {
-        return ['ok' => false, 'body' => '', 'error' => 'Could not reach arXiv.'];
+        return ['ok' => false, 'body' => '', 'error' => 'Could not reach arXiv.', 'code' => 0];
     }
     $ch = curl_init($url);
     if ($ch === false) {
-        return ['ok' => false, 'body' => '', 'error' => 'Could not reach arXiv.'];
+        return ['ok' => false, 'body' => '', 'error' => 'Could not reach arXiv.', 'code' => 0];
     }
     $fh = null;
     $opts = [
@@ -371,7 +379,7 @@ function arxiv_get(string $url, int $timeout, ?string $dest): array
         $fh = fopen($dest, 'wb');
         if ($fh === false) {
             unset($ch);
-            return ['ok' => false, 'body' => '', 'error' => 'The PDF could not be read.'];
+            return ['ok' => false, 'body' => '', 'error' => 'The PDF could not be read.', 'code' => 0];
         }
         $opts[CURLOPT_FILE] = $fh;
     }
@@ -386,12 +394,19 @@ function arxiv_get(string $url, int $timeout, ?string $dest): array
     }
     $host = strtolower((string)(parse_url($final, PHP_URL_HOST) ?? ''));
     if (!in_array($host, ['arxiv.org', 'www.arxiv.org', 'export.arxiv.org'], true)) {
-        return ['ok' => false, 'body' => '', 'error' => 'Could not reach arXiv.'];
+        return ['ok' => false, 'body' => '', 'error' => 'Could not reach arXiv.', 'code' => $code];
     }
     if ($errno !== 0 || ($dest === null && $body === false) || $code >= 400 || $code === 0) {
-        return ['ok' => false, 'body' => '', 'error' => $code >= 400 ? 'arXiv returned HTTP ' . $code . '.' : 'Could not reach arXiv.'];
+        return ['ok' => false, 'body' => '', 'error' => $code >= 400 ? 'arXiv returned HTTP ' . $code . '.' : 'Could not reach arXiv.', 'code' => $code];
     }
-    return ['ok' => true, 'body' => $dest === null ? (string)$body : '', 'error' => ''];
+    return ['ok' => true, 'body' => $dest === null ? (string)$body : '', 'error' => '', 'code' => $code];
+}
+
+function arxiv_retryable(array $got): bool
+{
+    $code = (int)($got['code'] ?? 0);
+    $error = (string)($got['error'] ?? '');
+    return $code === 429 || $error === 'Could not reach arXiv.';
 }
 
 function arxiv_html_text(string $html): string
@@ -466,6 +481,60 @@ function arxiv_authors(array $authors): string
 function arxiv_term(string $prefix, string $text): string
 {
     return $prefix . str_replace('%20', '+', rawurlencode($text));
+}
+
+function arxiv_query(string $query): string
+{
+    $terms = arxiv_query_terms($query);
+    if ($terms === []) {
+        return arxiv_term('all:', $query);
+    }
+    $parts = [];
+    foreach ($terms as $term) {
+        $parts[] = arxiv_term('all:', $term);
+    }
+    return implode('+AND+', $parts);
+}
+
+function arxiv_query_terms(string $query): array
+{
+    $skip = ['the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'via', 'per', 'using', 'based'];
+    $terms = [];
+    foreach (preg_split('/\s+/', $query) ?: [] as $word) {
+        $clean = strtolower(trim((string)preg_replace('/[^A-Za-z0-9.+-]+/', '', $word)));
+        if ($clean === '' || strlen($clean) < 3 || in_array($clean, $skip, true) || isset($terms[$clean])) {
+            continue;
+        }
+        $terms[$clean] = $clean;
+    }
+    return array_values($terms);
+}
+
+function arxiv_keep_matching(array $entries, string $query): array
+{
+    $terms = arxiv_query_terms($query);
+    $strong = [];
+    $weak = ['energy', 'effect', 'point', 'zero', 'study', 'paper', 'results', 'model', 'system', 'device'];
+    foreach ($terms as $term) {
+        if (strlen($term) >= 6 && !in_array($term, $weak, true)) {
+            $strong[] = $term;
+        }
+    }
+    $need = $strong !== [] ? $strong : $terms;
+    if ($need === []) {
+        return $entries;
+    }
+    $kept = [];
+    foreach ($entries as $entry) {
+        $hay = strtolower((string)($entry['title'] ?? '') . ' ' . (string)($entry['summary'] ?? ''));
+        foreach ($need as $term) {
+            if (str_contains($hay, $term)) {
+                $kept[] = $entry;
+                break;
+            }
+        }
+    }
+    return $kept;
 }
 
 function arxiv_sort(string $raw): string

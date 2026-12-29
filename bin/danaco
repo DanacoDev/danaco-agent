@@ -897,6 +897,7 @@ cmd_update() {
       fi
     else
       echo "Local SearXNG is not installed. Web search will use the fallback engines." >&2
+      sdeps=1
     fi
   fi
   pstatus=0
@@ -913,7 +914,7 @@ cmd_update() {
     fi
   fi
   install_shortcut || true
-  if [[ "$deps" -eq 1 || "$cdeps" -eq 1 || "$ndeps" -eq 1 ]]; then
+  if [[ "$deps" -eq 1 || "$cdeps" -eq 1 || "$ndeps" -eq 1 || "${sdeps:-0}" -eq 1 ]]; then
     exit 1
   fi
 }

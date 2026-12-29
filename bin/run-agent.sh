@@ -83,11 +83,17 @@ start_searxng() {
   local port py
   [[ "$(uname -s)" == "Linux" ]] || return 0
   py="$ROOT/data/searxng/venv/bin/python"
+  if [[ ! -x "$py" || ! -f "$ROOT/data/searxng/settings.yml" || ! -f "$ROOT/data/searxng/src/searx/webapp.py" || ! -f "$ROOT/data/searxng/port" ]]; then
+    bash "$ROOT/bin/ensure-searxng.sh" >> "$ROOT/data/searxng.log" 2>&1 || true
+    py="$ROOT/data/searxng/venv/bin/python"
+  fi
   if [[ ! -x "$py" || ! -f "$ROOT/data/searxng/settings.yml" || ! -f "$ROOT/data/searxng/src/searx/webapp.py" ]]; then
+    echo "Local SearXNG is not installed. Web search will use the fallback engines." >> "$ROOT/data/searxng.log"
     return 0
   fi
   port="$(searx_port)"
   if [[ -z "$port" ]]; then
+    echo "SearXNG port file missing. Web search will use the fallback engines." >> "$ROOT/data/searxng.log"
     return 0
   fi
   if searx_up "$port"; then

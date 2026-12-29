@@ -1363,7 +1363,7 @@ function research_packet(PDO $db, string $slug, string $stage, array $row): arra
         : '{"kind":"novel","text":"one sentence"}';
     $call = 'Call commit once. Do not call next again. Do not call add. Do not call idea. ' . research_commit_delta_call($slug, $chunkId, $item) . ' ';
     $lead = $packet['section'] === 'falsification query'
-        ? 'This chunk is a falsification query. Search it with arxiv first, then web_search. A paper weighs a little more than a web page when both bear on the claim. Read a paper that bears on it with arxiv action read. ' . $call
+        ? 'This chunk is a falsification query. Search it with arxiv first, then web_search. If arxiv returns HTTP 429 or cannot be reached, call arxiv once more with the same query before web_search. If web_search is empty, try one shorter query, then fetch a known page with fetch_url. A paper weighs a little more than a web page when both bear on the claim. Read a paper that bears on it with arxiv action read. ' . $call
         : 'Judge this chunk only. ' . $call;
     $packet['message'] = $lead . ($claimId > 0
         ? 'claim_id is one number from claims. Do not pass claim_ids. A sentence that is not already a claim is {"kind":"novel","text":"one sentence"}.'

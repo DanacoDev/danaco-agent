@@ -264,16 +264,17 @@ class CapabilityTools
             } else {
                 $found = $this->duckSearch($query, $locale);
             }
-            $blocks = $this->searchBlocks($found['results']);
+            $terms = $this->queryTerms($query);
+            $matched = $terms ? $this->matchingResults($terms, $found['results']) : $found['results'];
+            $blocks = $this->searchBlocks($matched);
             if ($blocks) {
-                $terms = $this->queryTerms($query);
-                if ($terms && $this->resultTermScore($terms, $found['results']) === 0) {
-                    $notes[] = $this->engineNote($name, $found, count($blocks), $engineAt, 'none matched the query words');
-                    $sawEmpty = true;
-                    continue;
-                }
                 $notes[] = $this->engineNote($name, $found, count($blocks), $engineAt);
                 return $this->searchAnswer($asked, $name, $locale, $blocks, false, [], $this->searchTrace($asked, $query, $locale, $notes, $started));
+            }
+            if ($found['results'] && $matched === []) {
+                $notes[] = $this->engineNote($name, $found, 0, $engineAt, 'none matched the query words');
+                $sawEmpty = true;
+                continue;
             }
             $extra = $found['results'] ? 'no public links' : '';
             if ($found['results'] || $found['status'] === 'results') {
@@ -334,7 +335,8 @@ class CapabilityTools
         $portFile = app_config()['data_dir'] . '/searxng/port';
         $port = is_file($portFile) ? trim((string)file_get_contents($portFile)) : '';
         if ($port === '' || !ctype_digit($port)) {
-            return ['results' => [], 'status' => 'rejected', 'code' => 0, 'error' => '', 'reason' => 'SearXNG is not installed', 'raw' => 0, 'kept' => 0, 'engines' => '', 'port' => ''];
+            $reason = PHP_OS_FAMILY === 'Linux' ? 'port file missing' : 'SearXNG is not installed';
+            return ['results' => [], 'status' => 'rejected', 'code' => 0, 'error' => '', 'reason' => $reason, 'raw' => 0, 'kept' => 0, 'engines' => '', 'port' => ''];
         }
         $url = 'http://127.0.0.1:' . $port . '/search?q=' . rawurlencode($query) . '&format=json&categories=general';
         if ($locale['lang'] !== '' && $locale['cc'] !== '') {
@@ -343,6 +345,9 @@ class CapabilityTools
             $url .= '&language=' . rawurlencode($locale['lang']);
         }
         $fetched = $this->searxFetch($url);
+        if ($this->searchFailedToConnect($fetched) && $this->searxStart($port)) {
+            $fetched = $this->searxFetch($url);
+        }
         $body = (string)$fetched['body'];
         $code = (int)$fetched['code'];
         $error = (string)$fetched['error'];
@@ -382,6 +387,37 @@ class CapabilityTools
             return ['results' => [], 'status' => 'empty', 'code' => $code, 'error' => $error, 'reason' => $reason, 'raw' => $raw, 'kept' => 0, 'engines' => $engines, 'port' => $port];
         }
         return ['results' => $out, 'status' => 'results', 'code' => $code, 'error' => $error, 'reason' => '', 'raw' => $raw, 'kept' => count($out), 'engines' => $engines, 'port' => $port];
+    }
+
+    private function searxStart(string $port): bool
+    {
+        if (PHP_OS_FAMILY !== 'Linux' || $port === '' || !ctype_digit($port)) {
+            return false;
+        }
+        $dir = rtrim((string)app_config()['data_dir'], '/');
+        $py = $dir . '/searxng/venv/bin/python';
+        $settings = $dir . '/searxng/settings.yml';
+        $src = $dir . '/searxng/src';
+        if (!is_executable($py) || !is_file($settings) || !is_file($src . '/searx/webapp.py')) {
+            return false;
+        }
+        $log = $dir . '/searxng.log';
+        $cmd = 'cd ' . escapeshellarg($src)
+            . ' && SEARXNG_SETTINGS_PATH=' . escapeshellarg($settings)
+            . ' SEARXNG_BIND_ADDRESS=127.0.0.1 SEARXNG_PORT=' . escapeshellarg($port)
+            . ' ' . escapeshellarg($py) . ' -m searx.webapp >> ' . escapeshellarg($log) . ' 2>&1 & echo $!';
+        $pid = trim((string)shell_exec($cmd));
+        if ($pid !== '' && ctype_digit($pid)) {
+            @file_put_contents($dir . '/searxng.pid', $pid);
+        }
+        for ($i = 0; $i < 8; $i++) {
+            usleep(400000);
+            $probe = $this->searxFetch('http://127.0.0.1:' . $port . '/search?q=searxng&format=json');
+            if (!$this->searchFailedToConnect($probe) && (int)$probe['code'] === 200) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function searxFetch(string $url): array
